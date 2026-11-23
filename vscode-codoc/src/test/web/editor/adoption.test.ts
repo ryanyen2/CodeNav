@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ProjectedBlock, Projection, TextField } from '../../../web/calc/projection';
-import { deleteFeature } from '../../../web/editor/commands';
+import { deleteFeature, moveBlock } from '../../../web/editor/commands';
 import { block, ids, key, mount, para, perform, posIn, proj, select, shadowFaults, texts, typeText } from './harness';
 
 describe('a projection that predates a gesture', () => {
@@ -288,6 +288,48 @@ describe('a projection of a rebuilt store', () => {
         expect(texts(m.view.state.doc)).toEqual(['T', 'their text']);
         m.handle.adopt(proj([block('h', 'heading', 'T'), block('p', 'paragraph', 'stale', 0, 6)], { head: 300, store: 'b' }));
         expect(texts(m.view.state.doc)).toEqual(['T', 'their text']);  // within one store, head still only grows
+        expect(shadowFaults(m)).toEqual([]);
+    });
+});
+
+describe('a move the projection does not show yet', () => {
+    const order = (doc: Parameters<typeof ids>[0]) => ids(doc).map(i => i.split(':')[1]);
+
+    it('keeps the moved feature, body and all, where the person put it until a projection shows the move', () => {
+        const m = mount([block('a', 'heading', 'A'), block('pa', 'paragraph', 'one'), block('b', 'heading', 'B'),
+                         block('pb', 'paragraph', 'two'), block('c', 'heading', 'C'), block('pc', 'paragraph', 'three')]);
+        const [ba, , bb, bpb, bc, bpc] = m.proj.blocks;
+        const one = (m.proj.blocks[1].fields.text as TextField).runs[0].op;
+        // A keystroke first, sent and answered, so the next projection carries it and predates the move.
+        select(m.view, posIn(m.view, 'pa', 3));
+        typeText(m.view, '!');
+        m.handle.flush();
+        m.handle.ack([{ cid: m.submitted[0].cid, op: 's:1', conflict: null }]);
+        perform(m, s => moveBlock(s, 'c', 'START'));
+        const moved = ['c', 'pc', 'a', 'pa', 'b', 'pb'];
+        expect(order(m.view.state.doc)).toEqual(moved);
+        // The tree pane reads the page: A has words no projection shows; a move is layout, not writing.
+        const outline = () => m.handle.outline().map(r => [r.fid, r.depth, r.writing]);
+        expect(outline()).toEqual([['c', 0, false], ['a', 0, true], ['b', 0, false]]);
+
+        const typed = para('pa', 2, [['one', { op: one, actor: 'human:a' }], ['!', { op: 's:1', actor: 'human:a' }]]);
+        m.handle.adopt(proj([ba, typed, bb, bpb, bc, bpc], { head: 10, frontier: { s: 1 } }));
+        expect(order(m.view.state.doc)).toEqual(moved);                       // not put back
+        expect(texts(m.view.state.doc)[3]).toBe('one!');
+        expect(outline()).toEqual([['c', 0, false], ['a', 0, false], ['b', 0, false]]);
+        // One that adds a block rebuilds the document; the move still stands.
+        const z = block('z', 'paragraph', 'new', 1, 3);
+        m.handle.adopt(proj([ba, typed, bb, bpb, bc, bpc, z], { head: 11, frontier: { s: 1, o: 1 } }));
+        expect(order(m.view.state.doc)).toEqual([...moved, 'z']);
+        // Answered, but the projection in hand predates the answer: still the person's place.
+        const move = m.submitted.find(x => x.kind === 'block.move')!;
+        m.handle.ack([{ cid: move.cid, op: 's:2', conflict: null }]);
+        expect(order(m.view.state.doc)).toEqual([...moved, 'z']);
+        // A projection that shows the move, then another actor's move of C to the end: the page follows.
+        m.handle.adopt(proj([bc, bpc, ba, typed, bb, bpb, z], { head: 12, frontier: { s: 2, o: 1 } }));
+        expect(order(m.view.state.doc)).toEqual([...moved, 'z']);
+        m.handle.adopt(proj([ba, typed, bb, bpb, z, { ...bc, head: 4 }, bpc], { head: 13, frontier: { s: 2, o: 2 } }));
+        expect(order(m.view.state.doc)).toEqual(['a', 'pa', 'b', 'pb', 'z', 'c', 'pc']);
         expect(shadowFaults(m)).toEqual([]);
     });
 });

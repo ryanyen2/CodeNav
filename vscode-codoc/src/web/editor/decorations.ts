@@ -18,7 +18,7 @@ import { PHASE_CHANNEL, PHASE_LABEL, paintsFor, theirEdits, type Paint } from '.
 import { pathOf, refEq, refsOf, textField, type CharRef, type Phase, type ProjectedBlock, type Projection } from '../calc/projection';
 import type { Shadow } from '../calc/shadow';
 import { REPLACED } from './commands';
-import { sameStructure } from './guards';
+import { insideBlocks, sameStructure } from './guards';
 
 /** What the page is showing: the projection in hand, whether the History stance is on,
  *  and who the viewer is (only their own words are inked). */
@@ -52,7 +52,8 @@ export function unitOffset(block: PMNode, scalar: number): number {
  * items at that level; the count restarts after a shallower item, a bullet at
  * the same level, or a block that is not an item, and a deeper item in between
  * does not restart it (docs/model.md, "The Markdown form"). Rebuilt on every
- * change to the document: one pass over the top level.
+ * change to the document's blocks, one pass over the top level; an edit inside
+ * one block's text only moves the numbers it has.
  */
 export function listNumbers(): Plugin<DecorationSet> {
     const build = (doc: PMNode): DecorationSet => {
@@ -75,7 +76,8 @@ export function listNumbers(): Plugin<DecorationSet> {
     const key = new PluginKey<DecorationSet>('codoc-numbers');
     return new Plugin<DecorationSet>({
         key,
-        state: { init: (_c, state) => build(state.doc), apply: (tr, prev) => (tr.docChanged ? build(tr.doc) : prev) },
+        state: { init: (_c, state) => build(state.doc),
+                 apply: (tr, prev) => (!tr.docChanged ? prev : insideBlocks(tr) ? prev.map(tr.mapping, tr.doc) : build(tr.doc)) },
         props: { decorations: state => key.getState(state) ?? null },
     });
 }
@@ -197,7 +199,7 @@ export class Paints {
                     // An adoption that rebuilds the document replaces it in one
                     // step, and mapping every decoration through that costs more
                     // than building them again, so `REPLACED` rebuilds too.
-                    if (tr.docChanged && (tr.getMeta(REPLACED) || !sameStructure(tr.before, tr.doc))) this.all = true;
+                    if (tr.docChanged && (tr.getMeta(REPLACED) || (!insideBlocks(tr) && !sameStructure(tr.before, tr.doc)))) this.all = true;
                     if (this.all) return this.build(state.doc);
                     const dirty = new Set(this.dirty);
                     const paints = this.refresh(state.doc);

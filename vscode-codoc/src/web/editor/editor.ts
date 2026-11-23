@@ -38,7 +38,7 @@ import { newBid, newCid } from '../calc/ids';
 import { isOneLine, isProvisional, kindOf, pathOf, textField, type Ack, type CharRef, type Projection, type Submission } from '../calc/projection';
 import { scalarOffset } from '../calc/recorder';
 import { adopter, type Adopt } from './adoption';
-import { RECORDED, deleteSelection, moveBlock, selectedBlocks, type Env } from './commands';
+import { RECORDED, deleteSelection, heads, selectedBlocks, type Env } from './commands';
 import { Paints, REPAINT, listNumbers, type Shown } from './decorations';
 import { dragPlugin } from './drag';
 import { FindWidget, findPlugin } from './find';
@@ -63,6 +63,19 @@ export interface EditorHost {
     /** The viewer's actor as the projection's runs name it (`status.actor`). Call
      *  `repaint` when it changes. */
     actor?(): string;
+    /** The page's document changed: a keystroke, a gesture or an adoption.
+     *  `outline` reads the features as they are now. */
+    onChange?(): void;
+}
+
+/** A feature as the page shows it (`EditorHandle.outline`). */
+export interface OutlineRow {
+    fid: string;
+    title: string;
+    /** Its depth in the tree: how many headings it is under. */
+    depth: number;
+    /** The page holds words of the viewer's in its body that no adopted projection shows yet. */
+    writing: boolean;
 }
 
 export interface EditorHandle {
@@ -78,6 +91,9 @@ export interface EditorHandle {
     find(replace: boolean): void;
     /** The selection as a comment anchor: its block, its words, and the first and last character. */
     selectionAnchor(): { bid: string; text: string; start: CharRef; end: CharRef } | null;
+    /** The features on the page, in order, read from its own document, so a
+     *  rename or a move shows before any projection does. */
+    outline(): OutlineRow[];
 }
 
 export function mountEditor(container: HTMLElement, proj: Projection, host: EditorHost): EditorHandle {
@@ -116,7 +132,7 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
             paints.plugin,
             listNumbers(),
             findPlugin(),
-            dragPlugin((bid, after) => { const g = moveBlock(view.state, bid, after); if (g) view.dispatch(g.tr); }),
+            dragPlugin(env),
         ],
     });
 
@@ -145,11 +161,13 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
             // Record what the page took, not what it was asked to take. The
             // structural guard can refuse a transaction, and a refused one
             // must leave no ops and no change to the shadows.
+            const was = view.state.doc;
             const { state: next, transactions } = view.state.applyTransaction(tr);
             for (const applied of transactions) outbox.record(applied, view.composing);
             view.updateState(next);
             settle();
             if (tr.selectionSet || tr.docChanged) { host.onFeature?.(featureAt(next.selection.from)); menus?.update(); }
+            if (next.doc !== was) host.onChange?.();
         },
         // A copied card is its `codoc:` fence in the plain text, like the export writes it.
         clipboardTextSerializer: slice => slice.content.textBetween(0, slice.content.size, '\n\n',
@@ -227,6 +245,19 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
             const a = scalarOffset($f.parent, $f.parentOffset), b = scalarOffset($t.parent, $t.parentOffset);
             if (b <= a) return null;
             return { bid, text: sh.chars.slice(a, b).join(''), start: sh.ref(a), end: sh.ref(b - 1) };
+        },
+        outline() {
+            const doc = view.state.doc;
+            const rows: OutlineRow[] = heads(doc).map(h => {
+                const n = doc.child(h.index);
+                return { fid: n.attrs.bid as string, title: n.textContent.trim() || 'Untitled', depth: h.depth, writing: false };
+            });
+            const writing = outbox.writing(shown.projection.frontier);
+            if (writing.size) {
+                let r = -1;
+                doc.forEach(n => { if (n.type.name === 'heading') r++; if (r >= 0 && writing.has(n.attrs.bid)) rows[r].writing = true; });
+            }
+            return rows;
         },
     };
 }

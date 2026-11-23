@@ -939,6 +939,12 @@ def _h_feature_handoff(store: Store, op: Op, touched: set[str]):
             w.handoffs.remove(undoes)
         return {"restore": restore, "undoes": undoes, "prev": prev}, \
             [body(K.FEATURE_HANDOFF, {"fid": fid}, {"covers": prev, **redo})]
+    if store.is_group(fid):
+        # A heading that groups features is structure, not a request: its
+        # words ask nothing to be built (docs/model.md, Phase). Only a fresh
+        # hand-off is refused; the undo of one given before it became a group
+        # still puts its frontier back.
+        raise Conflict("group", fid)
     covers = _frontier(op.payload.get("covers") or store.frontier)
     w.handoff = frontier_union(w.handoff, covers)
     w.handoffs.append(op.id)

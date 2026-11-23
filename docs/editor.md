@@ -95,14 +95,16 @@ The gestures (`commands.ts`, bound in `keymap.ts`):
 | Typing, Backspace, Delete, Enter or cut over a selection across blocks | `text.delete` at each end, one `block.delete` naming every block wholly inside (so the applier reads each block's feature before any dies), `block.merge` of the two ends when both are heading or prose. Refused with a notice when it crosses a heading that is not wholly selected, or would remove every block or every feature. |
 | What is deleted at the ends of a selection | Backspace, Delete or cut: an end block wholly selected is deleted too, when a block outside the selection remains. Typing, paste, Enter or an IME composition (text follows): a prose end is emptied and kept, a wholly selected source end is deleted, and the text lands in the first kept prose end (the last when the first end is a heading); with none kept, in a new paragraph where the selection was. A heading is never where text lands. |
 | Tab, Shift-Tab on a list item | `block.set(level ± 1)`. |
-| Tab, Shift-Tab on a heading | `block.move` of the heading after the block before it, `level_delta ± 1`: the subtree moves with it. |
+| Tab on a heading | It becomes the last child of its previous sibling (the nearest heading before it with the same parent), one level below that sibling: `block.move` after the block before it, with the `level_delta` that takes. With no previous sibling, nothing. |
+| Shift-Tab on a heading | It becomes its parent's next sibling, at the parent's level: `block.move` after the last block of the parent's range, so the siblings after it stay with the parent. A heading with no parent stays. |
 | Tab, Shift-Tab in a code block | `text.insert` of the block's indent unit (its smallest leading run of spaces, else four) at the start of each line the selection touches, or `text.delete` of up to one unit there. |
 | Tab in a paragraph, a table or a diagram | Nothing; focus stays in the editor. |
 | Mod-B, Mod-E | `text.mark` bold or code, on or off, one per block the selection covers. |
 | Mod-K | An inline field for the URL. Enter sends `text.mark` link; an empty field turns the link off. An address with no scheme gets `https://`. |
 | Paste (`paste.ts`) | The selection is deleted first. Plain text with structure (a block that is not a paragraph, or an inline mark) is read as Markdown (`calc/markdown.ts`): the first heading or prose piece joins the caret's block, every further piece is `block.add`, `text.insert`, `text.mark`. Other text splits into one block per line. The first piece's words take the marks an insert at the caret takes in the store (a bold the caret ends, a mark it is inside), then their own. When further pieces follow, the words after the caret go after the last one: `block.split` at the caret (at the block's start, the pieces go before the block). A last piece of those words' kind and level is a `text.insert` at their start; any other last piece is a block of its own before them. Ids in pasted Markdown are ignored; a pasted `codoc:<kind>` fence becomes a block of that kind (a card unless it is a table, a diagram or a code block), and one whose body is not a JSON object becomes a code block. |
 | Composition (an IME) | Nothing while composing; when it ends, the fallback: one `text.insert` of the composed text, and a `text.mark` per mark the page shows on it (bold after Mod-B). |
-| Drop a drag handle (`drag.ts`) | `block.move`, `level_delta` 0. A heading moves with its range. |
+| Drop a drag handle (`drag.ts`, `dropBlock`) | `block.move`. A block that is not a heading goes just before the block it is dropped on (its upper half) or just after it (its lower half). A heading moves with its range, and only to a feature boundary, so a feature's heading is never parted from its body. On the upper half of a heading's line it becomes that heading's previous sibling, at its level. Anywhere else in a feature (the lower half of its heading's line, or any block of its body) it goes right after the feature's body: as its first child, at the level of the child it now precedes, when the feature has child features, and as its next sibling, at the feature's level, when it has none. On a block before the first heading it goes before that heading, at its level. The drop line is drawn under the block it will follow (`dropTarget`), so it can sit below the block under the pointer. It has no indentation, so this rule, not the pointer's x, decides the depth. A drop where the block already stands, or into its own range, sends nothing. |
+| A move of a heading (Tab, Shift-Tab, a drop) | Every heading in the range shifts by the move's `level_delta`. One that would take any of them past level 6 is refused with a notice; the applier would clamp it, and the feature would silently become its parent's sibling. |
 | Delete feature in the `/` menu | `block.delete` of the heading, `block.set(level)` per descendant heading, one level up. Refused when it would empty the document. |
 
 Two plugins in `guards.ts` keep the page and the shadows in step:
@@ -134,8 +136,8 @@ user.email>` on this machine (`human:local` without one), or `human:gh:<login>` 
 
 A submission is `{cid, batch, kind, target, payload}`. The `cid` of a `text.insert` is the
 one its provisional refs were minted under. The page holds every block an op names (its
-`bid`, `into`, `fid` and `new`) and every block a gesture added or removed, until the ack
-for that `cid` arrives.
+`bid`, `into`, `fid` and `new`), every block a gesture added or removed, and every block of
+the range a move moved, until the ack for that `cid` arrives.
 
 An ack `{cid, op, conflict}` releases the hold. An applied op resolves the shadow's
 provisional refs and becomes the block's last applied op. A conflicted op is dropped and
@@ -152,12 +154,19 @@ re-adopts it from the projection in hand once none of its ops is in flight.
    projection whose `head` is lower than the one shown is dropped.
 2. Queued ops are flushed.
 3. A block is held while one of its ops is unacked, or while its last applied op is
-   outside the projection's `frontier` (`Outbox.held`). Held blocks keep their node, their
-   place and their shadow.
+   outside the projection's `frontier` (`Outbox.held`). Held blocks keep their node and
+   their shadow. A held block the page put where it is keeps that place too: one the page
+   added or split off that the projection does not list, and every block of a range the
+   page moved (`Outbox.placed`). It goes after the nearest block before it on the page
+   that stays, which is what the op that put it there names, so a projection that
+   predates a drag does not put the subtree back. Any other held block stands where the
+   projection puts it, since the page knows nothing newer about its place.
 4. Every other block whose `head` changed is replaced by the projection's; blocks the
-   projection added, dropped or re-ordered are inserted, removed or moved.
+   projection added, dropped or re-ordered are inserted, removed or moved. The order of
+   the blocks the page placed is not compared.
 5. When every step is a replacement, the changed blocks are replaced in place. Otherwise
-   the document is rebuilt in the projection's order, keeping held nodes.
+   the document is rebuilt in the projection's order, keeping held nodes and placed
+   blocks' places.
 6. Each end of the selection goes back after the character it sat after, found by
    identity. When either character is gone, the caret goes where the head was, or to its
    old offset.
@@ -186,7 +195,7 @@ projections the decorations move with the person's typing.
 | `plan-mark`, `plan-unmark` | `marked`, `unmarked` claims. | A dashed gray underline. |
 | `code-added`, `code-removed` | `code` claims (`ground`), where no ink overlaps. Removed words are a widget at their place. | Green, red. |
 | `author-*` | In History mode, each field's runs, adjacent runs by one actor merged. | One colour per actor kind. |
-| Phase marker | `phases`, at each heading that is not `synced`. | A glyph with an `aria-label`. An `edited` feature whose `editors` do not include the viewer is a ring titled with who edited it. The tree row's glyph is the same. |
+| Phase marker | `phases`, at each heading that is not `synced`. | A glyph with an `aria-label`. An `edited` feature whose `editors` do not include the viewer is a ring titled with who edited it. The tree row's glyph is the same, except that the row shows the viewer's own unanswered words as `edited` before the projection does (section 8). |
 
 Each painted run carries its meaning as `title` and `aria-description`. One palette on
 every surface: blue is the person, gray a plan, green and red the code.
@@ -210,7 +219,7 @@ the window. It never writes to the live editor.
 
 | control | does |
 |---|---|
-| Tree pane | One row per heading, indented by level, with a phase glyph. A click scrolls to the heading. |
+| Tree pane | One row per heading, drawn from the page's own document on every change to it (`EditorHandle.outline`), so a rename or a move shows with the keystroke rather than after the round trip. A row is indented by its depth in the tree (the number of headings it is under, by the parent rule in [model.md](model.md#features)), so an H3 right under an H1 is one step in. Its glyph is the projection's phase, except that a feature holding words of the viewer's that no adopted projection shows yet (an unacked `text.insert`, `text.delete` or `block.add` with content, one applied after the projection's `frontier`, or an open composition) is `edited` at once, which is what the projection will say. A move, a split or a change of kind is layout and does not count. A suggester's words become a plan, so their rows wait for the projection. A click scrolls to the heading. |
 | History | Toggles section 7's History. |
 | Language | Sets `doc_language`. The page's `lang` follows it. |
 | Comment | Starts a thread on the selected words. |

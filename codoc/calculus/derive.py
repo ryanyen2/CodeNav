@@ -44,11 +44,13 @@ def one_line(s) -> str:
 def live_spans(text: Text, kinds: frozenset | None = None) -> list[Span]:
     """Marks as offset spans over the live text (a mark whose characters are
     all dead yields nothing). Default: every kind Markdown renders."""
-    offsets = text.live_offsets()
+    offsets = None
     out: list[Span] = []
     for m in text.marks:
         if (kinds is None and m.kind in PROPOSALS) or (kinds is not None and m.kind not in kinds):
             continue
+        if offsets is None:
+            offsets = text.live_offsets()
         span = text.live_span(m, offsets)
         if span:
             out.append(Span(m.kind, dict(m.attrs), span[0], span[1]))
@@ -379,7 +381,10 @@ def ink(store: Store, fid: str) -> list[Claim]:
     """Human live segments beyond the realized frontier: ``unsent`` past the
     hand-off frontier, ``sent`` between the two. Adjacent segments merge only
     when they share actor, plan and stage, so a word typed after the hand-off
-    never reads as sent because it touches one typed before."""
+    never reads as sent because it touches one typed before. A group
+    (``Store.is_group``) has none: its words are structure, not a request."""
+    if store.is_group(fid):
+        return []
     w = store.watermarks(fid)
     out: list[Claim] = []
     for b in prose_blocks(store, fid):
@@ -436,14 +441,20 @@ def plan_claims(store: Store, fid: str) -> list[Claim]:
     on this feature, then ``mark_claims``. An accepted plan's words are
     ordinary text and claim nothing; their runs still name the proposer."""
     out: list[Claim] = []
+    open_plans = store.open_plans
     for b in prose_blocks(store, fid):
         for f in b.layout.text:
             t = b.text(f)
+            # Most fields hold no open plan's words or cuts: skip the runs and
+            # the offsets they would cost.
+            if not (any(s.live and s.plan in open_plans for s in t.segs)
+                    or any(m.attrs.get("plan") in open_plans for m in t.proposals(kind=SUGGEST_DEL))):
+                continue
             lt = t.live_text()
             for r in attribution(t):
-                if r.plan in store.open_plans:
+                if r.plan in open_plans:
                     out.append(Claim(b.id, f, r.start, r.end, "plan", "open", r.actor, lt[r.start:r.end], r.plan))
-            for sp in _suggest_spans(t, store.open_plans):
+            for sp in _suggest_spans(t, open_plans):
                 pid = sp.attrs["plan"]
                 out.append(Claim(b.id, f, sp.start, sp.end, "plan", "removed", store.plans[pid].actor,
                                  lt[sp.start:sp.end], pid))
@@ -457,12 +468,13 @@ def mark_claims(store: Store, fid: str) -> list[Claim]:
     for b in prose_blocks(store, fid):
         for f in b.layout.text:
             t = b.text(f)
-            lt = t.live_text()
-            offsets = t.live_offsets()
+            offsets = lt = None
             for m in t.proposals(kind=SUGGEST_MARK):
                 plan = store.plans.get(str(m.attrs.get("plan") or ""))
                 if plan is None or plan.status != "open":
                     continue
+                if offsets is None:
+                    offsets, lt = t.live_offsets(), t.live_text()
                 span = t.live_span(m, offsets)
                 if span:
                     out.append(Claim(b.id, f, span[0], span[1], "plan",
@@ -475,12 +487,14 @@ def _suggest_spans(t: Text, plans) -> list[Span]:
     """The characters each ``suggest_del`` of a plan in ``plans`` lists that
     are still live here, as offset spans: what accepting it kills. A word typed
     inside the struck range since is not among them."""
-    offsets = t.live_offsets()
+    offsets = None
     out: list[Span] = []
     for m in t.proposals(kind=SUGGEST_DEL):
         pid = m.attrs.get("plan")
         if pid not in plans:
             continue
+        if offsets is None:
+            offsets = t.live_offsets()
         runs: list[list[int]] = []
         for i in sorted(offsets[(o, k)] for o, k, _ in struck_chars(m) if (o, k) in offsets):
             if runs and runs[-1][1] == i:
@@ -527,7 +541,13 @@ def removals(store: Store, fid: str) -> list[Claim]:
     A removal a verdict made counts only when the verdict adopted its plan
     (``Plan.adopted``) and the words were not the plan's own; it is then the
     removal of the person who accepted. A plan taking back its own words is
-    the plan getting smaller, not a removal (``_answered``)."""
+    the plan getting smaller, not a removal (``_answered``); so is a person
+    taking back their own unsent words (``_takes_back``): typing a word and
+    deleting it before any hand-off asks for nothing, and neither do the `#`s
+    the editor deletes when typing `## ` makes a block a heading. A group
+    (``Store.is_group``) has none."""
+    if store.is_group(fid):
+        return []
     w = store.watermarks(fid)
     verdicts: dict | None = None
 
@@ -541,7 +561,7 @@ def removals(store: Store, fid: str) -> list[Claim]:
             for sg in b.text(f).segs:
                 if sg.live:
                     i += len(sg.chars)
-                elif is_human(sg.dead_actor) and (st := stage(sg.dead)):
+                elif is_human(sg.dead_actor) and (st := stage(sg.dead)) and not _takes_back(sg, sg.dead_actor, w):
                     verdicts = verdicts if verdicts is not None else _verdict_ops(store)
                     if not _answered(store, verdicts, sg):
                         out.append(Claim(b.id, f, i, i, "human", st, sg.dead_actor, sg.chars))
@@ -550,6 +570,14 @@ def removals(store: Store, fid: str) -> list[Claim]:
             words = " ".join(b.text(f).live_text() for f in b.layout.text).strip()
             out.append(Claim(b.id, "", 0, 0, "human", st, b.dead_actor, words))
     return out
+
+
+def _takes_back(sg: Seg, killer: str, w) -> bool:
+    """Whether ``killer`` removing these characters takes back their own
+    unsent ink: they typed them on the trunk (no plan tag) and no hand-off has
+    covered the op that minted them. That is the edit getting smaller, not a
+    removal. A word handed off and then deleted, or someone else's, is one."""
+    return sg.actor == killer and not sg.plan and not in_frontier(sg.op, w.handoff)
 
 
 def _verdict_ops(store: Store) -> dict:
@@ -574,23 +602,27 @@ def _answered(store: Store, verdicts: dict, sg: Seg) -> bool:
 
 def removed_blocks(store: Store, fid: str) -> list[Block]:
     """Blocks of the feature's description a person deleted whole, that held
-    words of the document (not only an open plan's). Deleting a block is a
-    change to what the feature says, like deleting its words one by one.
-    Changing a block's kind, level or place is layout and is not listed."""
+    words of the document (not only an open plan's, and not only the deleter's
+    own unsent words, ``_takes_back``). Deleting a block is a change to what
+    the feature says, like deleting its words one by one. Changing a block's
+    kind, level or place is layout and is not listed."""
+    w = store.watermarks(fid)
     out = []
     for b in store.removed_body(fid):
         if not (b.layout.flow and is_human(b.dead_actor)):
             continue
-        if any(s.live and s.plan not in store.open_plans for f in b.layout.text for s in b.text(f).segs):
+        if any(s.live and s.plan not in store.open_plans and not _takes_back(s, b.dead_actor, w)
+               for f in b.layout.text for s in b.text(f).segs):
             out.append(b)
     return out
 
 
-def phase(store: Store, fid: str, realizing: set[str] = frozenset()) -> str:
+def phase(store: Store, fid: str, realizing: set[str] = frozenset(), who: list[str] | None = None) -> str:
     """The single lifecycle state of a feature. Doc wins: a person's pending
     intent outranks anything the code side has to say. ``realizing`` is the
-    one ephemeral input (a lease outside the store)."""
-    if editors(store, fid):
+    one ephemeral input (a lease outside the store). ``who`` is
+    ``editors(store, fid)``, for a caller that already has it."""
+    if editors(store, fid) if who is None else who:
         return "edited"
     if fid in realizing:
         return "realizing"
@@ -613,13 +645,13 @@ def queued(store: Store) -> list[str]:
     return out
 
 
-def in_flight(store: Store) -> list[str]:
+def in_flight(store: Store, offered: list | None = None) -> list[str]:
     """Features with work under way whatever their phase shows: queued, or
     one a plan offered for a verdict is about (``plan_features``). ``phase``
     shows `edited` over both, and the editor still keeps such a heading a
-    heading."""
+    heading. ``offered`` is ``offered_plans(store)``, for a caller that has it."""
     out = set(queued(store))
-    for p in offered_plans(store):
+    for p in offered_plans(store) if offered is None else offered:
         out.update(plan_features(store, p))
     return sorted(out)
 
@@ -773,12 +805,12 @@ def feature_claims(store: Store, fid: str) -> list[dict]:
 
 
 def projection(store: Store, realizing: set[str] = frozenset(), phases: dict[str, str] | None = None,
-               entry=block_entry, claims=feature_claims) -> dict:
+               entry=block_entry, claims=feature_claims, editors_of=editors) -> dict:
     """What an editor needs: every live block with its text, runs and spans,
     each feature's phase and claims, who edited each `edited` one
     (``editors``), the plans offered for a verdict, the features with work in
-    flight, and bindings. ``phases``, ``entry`` and ``claims`` may be passed in
-    by a caller that already computed or memoized them."""
+    flight, and bindings. ``phases``, ``entry``, ``claims`` and ``editors_of``
+    may be passed in by a caller that already computed or memoized them."""
     blocks = []
     phases = dict(phases) if phases is not None else {}
     for b in store.ordered():
@@ -788,10 +820,11 @@ def projection(store: Store, realizing: set[str] = frozenset(), phases: dict[str
     by_feature: dict[str, list[str]] = {}
     for bd in store.bindings.values():
         by_feature.setdefault(bd.feature, []).append(bd.symbol)
+    offered = offered_plans(store)
     return {"store": store.id, "head": store.pos, "frontier": dict(store.frontier), "blocks": blocks,
-            "phases": phases, "editors": {fid: editors(store, fid) for fid, p in phases.items() if p == "edited"},
-            "plans": [{**p.to_json(), "hands_off": accept_handoffs(store, p)} for p in offered_plans(store)],
-            "in_flight": in_flight(store), "bindings": {"by_feature": by_feature},
+            "phases": phases, "editors": {fid: editors_of(store, fid) for fid, p in phases.items() if p == "edited"},
+            "plans": [{**p.to_json(), "hands_off": accept_handoffs(store, p)} for p in offered],
+            "in_flight": in_flight(store, offered), "bindings": {"by_feature": by_feature},
             "claims": {fid: c for fid in phases if (c := claims(store, fid))},
             # The layouts this checkout's plugin kinds give a new block, so a
             # paste of a fence without `$layout` splits its fields the same way.
@@ -802,9 +835,13 @@ def plan_features(store: Store, plan) -> list[str]:
     """Every live feature a plan is about: the one it names, and the one each
     of its ops lands in. A plan that adds several headings names none of them."""
     out: list[str] = []
+    seen: set[str] = set()      # a plan's ops name the same few blocks many times; each walk is O(order)
     for bid in [plan.target] + [(store.by_id[i].target.get("bid") or store.by_id[i].target.get("fid"))
                                 for i in plan.ops if i in store.by_id]:
-        fid = store.feature_of(bid) if bid and bid in store.blocks else None
+        if not bid or bid in seen:
+            continue
+        seen.add(bid)
+        fid = store.feature_of(bid) if bid in store.blocks else None
         if fid and fid not in out:
             out.append(fid)
     return out
@@ -813,8 +850,9 @@ def plan_features(store: Store, plan) -> list[str]:
 def accept_handoffs(store: Store, plan) -> list[str]:
     """The features that accepting ``plan`` hands off, in the same batch: a
     plan that asks for code (``Plan.asks_for_code``) queues the work. Any other
-    plan is about words, and accepting it takes the words only."""
-    return plan_features(store, plan) if plan.asks_for_code else []
+    plan is about words, and accepting it takes the words only. A group is
+    left out: the applier refuses its hand-off (``Store.is_group``)."""
+    return [f for f in plan_features(store, plan) if not store.is_group(f)] if plan.asks_for_code else []
 
 
 def offered_plans(store: Store) -> list:

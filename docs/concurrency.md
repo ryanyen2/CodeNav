@@ -889,8 +889,12 @@ It adopts each new projection block by block.
 
 - A block is **held** while one of its ops is unacked, or while the projection in hand
   does not contain the last op the applier applied for it (that op is outside the
-  projection's `frontier`). A held block keeps its node and its place.
-- A gesture holds every block it names and every block it added or removed.
+  projection's `frontier`). A held block keeps its node. It keeps its place when the
+  page put it there: a block the page added or split off, and every block of a range the
+  page moved, go after the nearest block before them on the page that stays, which is
+  what the op names. Any other held block stands where the projection puts it.
+- A gesture holds every block it names, every block it added or removed, and every block
+  of the range it moved.
 - A projection from another `store` drops the page's last-applied ops and re-reads every
   block with no op in flight; ops in flight keep their blocks held. Within
   one `store`, one whose `head` is lower than the one already shown is dropped.

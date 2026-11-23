@@ -35,14 +35,24 @@ export function readPid(codocDir: string): number | undefined {
     }
 }
 
+/** What `ps` said of each pid, and when. A live process keeps its command
+ *  line, so a pid is asked again only after VERDICT_MS, which bounds how long
+ *  a pid the system has since given another program reads as a daemon. */
+const verdicts = new Map<number, { ok: boolean; at: number }>();
+const VERDICT_MS = 30_000;
+
 /**
  * Whether the pidfile names a running `codoc watch`. The process must exist
  * (EPERM means it exists and belongs to someone else) and its command line
  * must be a `codoc watch`, so a pid left by a killed daemon, or one another
  * program has since been given, reads as no daemon. Windows has no `ps`, so
  * there the process existing is enough.
+ *
+ * `ps` runs as a child process, not on the calling thread: the extension host
+ * relays projections and acks on that thread, and this is asked on every
+ * change under `.codoc`.
  */
-export function daemonRunning(codocDir: string): boolean {
+export async function daemonRunning(codocDir: string): Promise<boolean> {
     const pid = readPid(codocDir);
     if (pid === undefined) return false;
     try {
@@ -51,10 +61,12 @@ export function daemonRunning(codocDir: string): boolean {
         if ((e as NodeJS.ErrnoException).code !== 'EPERM') return false;
     }
     if (process.platform === 'win32') return true;
-    try {
-        const command = cp.execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 5_000 });
-        return command.includes('codoc') && command.includes('watch');
-    } catch {
-        return false;
-    }
+    const seen = verdicts.get(pid);
+    if (seen && Date.now() - seen.at < VERDICT_MS) return seen.ok;
+    const ok = await new Promise<boolean>(resolve => {
+        cp.execFile('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 5_000 },
+                    (err, command) => resolve(!err && command.includes('codoc') && command.includes('watch')));
+    });
+    verdicts.set(pid, { ok, at: Date.now() });
+    return ok;
 }

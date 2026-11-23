@@ -423,3 +423,119 @@ def test_the_loop_reads_a_plan_answering_a_hand_off_as_taken_but_not_a_build_pla
     ws.submit([{"kind": K.TEXT_INSERT, "target": {"bid": "p1", "path": "text"}, "payload": {"after": end(), "text": " Wanted."}}],
               actor=agent, plan="p-build", caused_by=d.id)
     assert markdown(ws.store.blocks["p1"].text(), "loop", ws.store) == "Retries once before giving up. Built."
+
+
+# ── a person taking back their own unsent words ──────────────────────────────
+
+def _loop_feature():
+    m, s, loop = Mint("me", "human:a"), Store(), Mint("l", "loop")
+    heading(loop, s, "h1", "Client")
+    ins = paragraph(loop, s, "p1", "Retries once.", after="h1")
+    return m, s, ins
+
+
+def test_typing_a_word_and_deleting_it_before_a_hand_off_removes_nothing():
+    """The edit got smaller: there is nothing to build, so the feature stays
+    synced and has no editor, and neither does a block typed and deleted."""
+    from codoc.calculus.derive import editors, removals
+    m, s, ins = _loop_feature()
+    typed = apply(s, m.op(K.TEXT_INSERT, {"bid": "p1", "path": "text"}, {"after": [ins.id, 12], "text": " Then stops."}))
+    assert phase(s, "h1") == "edited"
+    apply(s, m.op(K.TEXT_DELETE, {"bid": "p1", "path": "text"}, {"from": [typed.id, 0], "to": [typed.id, 11]}))
+    assert removals(s, "h1") == [] and editors(s, "h1") == [] and phase(s, "h1") == "synced"
+    apply(s, m.op(K.BLOCK_ADD, {"bid": "p2"}, {"kind": PARAGRAPH, "after": "p1"}))
+    apply(s, m.op(K.TEXT_INSERT, {"bid": "p2", "path": "text"}, {"after": START, "text": "A thought."}))
+    apply(s, m.op(K.BLOCK_DELETE, {"bid": "p2"}, {}))
+    assert removals(s, "h1") == [] and phase(s, "h1") == "synced"
+
+
+def test_typing_hashes_to_change_a_level_removes_nothing():
+    """`## ` at the start of a block: the editor sends the hashes as text, then
+    deletes them and sets the kind or level. Layout is not a removal, and the
+    hashes were the person's own unsent typing."""
+    m, s, ins = _loop_feature()
+    paragraph(Mint("l2", "loop"), s, "p2", "Backoff.", after="p1")
+    for bid, path, value in (("p2", "kind", HEADING), ("h1", "level", 2)):
+        hashes = apply(s, m.op(K.TEXT_INSERT, {"bid": bid, "path": "text"}, {"after": START, "text": "##"}))
+        apply(s, m.op(K.TEXT_DELETE, {"bid": bid, "path": "text"}, {"from": [hashes.id, 0], "to": [hashes.id, 1]}))
+        apply(s, m.op(K.BLOCK_SET, {"bid": bid, "path": path}, {"value": value, "level": 2}))
+    assert s.blocks["p2"].kind == HEADING and s.blocks["h1"].level == 2
+    assert phase(s, "h1") == "synced" and phase(s, "p2") == "synced"
+
+
+def test_words_handed_off_then_deleted_and_someone_elses_words_are_removals():
+    from codoc.calculus.derive import editors, removals
+    m, s, ins = _loop_feature()
+    typed = apply(s, m.op(K.TEXT_INSERT, {"bid": "p1", "path": "text"}, {"after": [ins.id, 12], "text": " Then stops."}))
+    apply(s, m.op(K.FEATURE_HANDOFF, {"fid": "h1"}, {}))
+    apply(s, m.op(K.TEXT_DELETE, {"bid": "p1", "path": "text"}, {"from": [typed.id, 0], "to": [typed.id, 11]}))
+    assert [(c.stage, c.text) for c in removals(s, "h1")] == [("unsent", " Then stops.")]
+    assert phase(s, "h1") == "edited"
+    # A teammate's unsent words, deleted by the person: their removal.
+    mate = Mint("b", "human:b")
+    theirs = apply(s, mate.op(K.TEXT_INSERT, {"bid": "h1", "path": "text"}, {"after": START, "text": "HTTP "}))
+    apply(s, m.op(K.TEXT_DELETE, {"bid": "h1", "path": "text"}, {"from": [theirs.id, 0], "to": [theirs.id, 4]}))
+    assert ("human:a", "HTTP ") in {(c.actor, c.text) for c in removals(s, "h1")}
+    assert editors(s, "h1") == ["human:a"]
+
+
+# ── a heading that groups features ───────────────────────────────────────────
+
+def _grouped():
+    """Two bound features, then a heading the person types above them and
+    indents them under (Tab: each moved where it is, a level deeper)."""
+    me, s, loop = Mint("me", "human:a"), Store(), Mint("l", "loop")
+    heading(loop, s, "a", "Client")
+    paragraph(loop, s, "a1", "Sends.", after="a")
+    heading(loop, s, "b", "Server", after="a1")
+    paragraph(loop, s, "b1", "Listens.", after="b")
+    for f in ("a", "b"):
+        apply(s, loop.op(K.BIND_ATTACH, {"fid": f}, {"symbol": f"{f}.py::run"}))
+    apply(s, me.op(K.BLOCK_ADD, {"bid": "g"}, {"kind": HEADING, "level": 1, "after": START}))
+    apply(s, me.op(K.TEXT_INSERT, {"bid": "g", "path": "text"}, {"after": START, "text": "Networking"}))
+    paragraph(me, s, "g1", "Everything on the wire.", after="g")
+    return me, s
+
+
+def test_a_heading_that_groups_features_is_not_a_request():
+    """Its words are recorded and attributed as anywhere, but they are not
+    ink, do not make it `edited`, are not in `editors`, and a hand-off naming
+    it is refused, so the agent is never asked to build a grouping."""
+    me, s = _grouped()
+    assert phase(s, "g") == "edited" and not s.is_group("g")       # a leaf: a new feature to build
+    for f in ("a", "b"):
+        apply(s, me.op(K.BLOCK_MOVE, {"bid": f}, {"after": s.ordered()[s.ordered().index(s.blocks[f]) - 1].id,
+                                                    "level_delta": 1}))
+    assert [(h.id, h.level) for h in s.headings()] == [("g", 1), ("a", 2), ("b", 2)] and s.is_group("g")
+    p = projection(s)
+    assert p["phases"]["g"] == "synced" and "g" not in p["editors"] and "g" not in p["claims"]
+    assert [r.actor for r in attribution(s.blocks["g"].text())] == ["human:a"]        # blame unchanged
+    assert any(o.target.get("bid") == "g" for o in history(s, "g"))
+    ho = apply(s, me.op(K.FEATURE_HANDOFF, {"fid": "g"}, {}))
+    assert ho.conflict == "group" and not s.watermarks("g").queued
+    # A bound heading with children is a feature, not a group.
+    apply(s, me.op(K.BIND_ATTACH, {"fid": "g"}, {"symbol": "net.py::wire"}))
+    assert not s.is_group("g") and phase(s, "g") == "edited"
+
+
+def test_a_feature_handed_off_before_it_became_a_group_stays_queued():
+    """The refusal is the hand-off's, judged when it arrives: a leaf handed
+    off and then given a child is still queued, and undoing that hand-off
+    still puts the frontier back."""
+    me, s = _grouped()
+    ho = apply(s, me.op(K.FEATURE_HANDOFF, {"fid": "g"}, {}))
+    assert ho.conflict is None and phase(s, "g") == "planned"
+    apply(s, me.op(K.BLOCK_MOVE, {"bid": "a"}, {"after": "g1", "level_delta": 1}))
+    assert s.is_group("g") and phase(s, "g") == "planned"
+    (undo,) = [apply(s, me.op(b["kind"], b["target"], b["payload"])) for b in ho.inverse]
+    assert undo.conflict is None and phase(s, "g") == "synced"
+
+
+def test_accepting_a_build_plan_hands_off_its_features_but_not_a_group_it_adds():
+    ag = Mint("ag", "agent:x")
+    s = Store()
+    apply(s, ag.op(K.PLAN_OPEN, {"pid": "P"}, {"kind": "add", "build": True}))
+    heading(ag, s, "g", "Payments", plan="P")
+    heading(ag, s, "r", "Refunds", level=2, after="g", plan="P")
+    assert s.plans["P"].asks_for_code and s.is_group("g")
+    assert projection(s)["plans"][0]["hands_off"] == ["r"]

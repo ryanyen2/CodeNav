@@ -8,26 +8,50 @@
  * the store and the shadows count NFC characters and the page has to count
  * the same.
  */
-import type { Node as PMNode } from '@tiptap/pm/model';
+import type { Fragment, Node as PMNode } from '@tiptap/pm/model';
 import { Plugin, type EditorState, type Transaction } from '@tiptap/pm/state';
+import { AddMarkStep, RemoveMarkStep, ReplaceStep } from '@tiptap/pm/transform';
 
 import { nfc } from '../calc/projection';
 import { RECORDED } from './commands';
 
-/** The document's block identities, in order. */
-function structure(doc: PMNode): string {
-    const ids: string[] = [];
-    doc.forEach(b => ids.push(`${b.type.name}:${b.attrs.bid ?? '?'}`));
-    return ids.join('|');
+/** Whether two documents hold the same blocks, of the same types, in the same
+ *  order. A block a transaction did not touch is the same node in both, so
+ *  most comparisons are by identity. */
+export function sameStructure(before: PMNode, after: PMNode): boolean {
+    if (before === after) return true;
+    if (before.childCount !== after.childCount) return false;
+    for (let i = 0; i < before.childCount; i++) {
+        const x = before.child(i), y = after.child(i);
+        if (x !== y && (x.type !== y.type || (x.attrs.bid ?? null) !== (y.attrs.bid ?? null))) return false;
+    }
+    return true;
 }
 
-/** Whether two documents hold the same blocks, of the same types, in the same order. */
-export function sameStructure(before: PMNode, after: PMNode): boolean {
-    return structure(before) === structure(after);
+/**
+ * Whether every step of `tr` changes inline content inside one textblock:
+ * typing, a delete within a line, a mark on part of one. Such a transaction
+ * cannot add, drop, retype or re-level a block, so the checks that walk every
+ * block (the guard, the paints, the list numbers) skip it by its steps alone.
+ */
+export function insideBlocks(tr: Transaction): boolean {
+    return tr.steps.every((step, i) => {
+        if (!(step instanceof ReplaceStep || step instanceof AddMarkStep || step instanceof RemoveMarkStep)) return false;
+        const { from, to } = step as unknown as { from: number; to: number };
+        const $from = tr.docs[i].resolve(from);
+        if ($from.depth !== 1 || !$from.parent.isTextblock || to > $from.end()) return false;
+        return !(step instanceof ReplaceStep) || (step.slice.openStart === 0 && step.slice.openEnd === 0 && inline(step.slice.content));
+    });
+}
+
+function inline(content: Fragment): boolean {
+    let ok = true;
+    content.forEach(n => { ok &&= n.isInline; });
+    return ok;
 }
 
 export function structureGuard(): Plugin {
-    return new Plugin({ filterTransaction: (tr, st) => !!tr.getMeta(RECORDED) || !tr.docChanged || sameStructure(st.doc, tr.doc) });
+    return new Plugin({ filterTransaction: (tr, st) => !!tr.getMeta(RECORDED) || !tr.docChanged || insideBlocks(tr) || sameStructure(st.doc, tr.doc) });
 }
 
 /**

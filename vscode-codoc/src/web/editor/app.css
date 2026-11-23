@@ -15,9 +15,8 @@ html, body { margin: 0; height: 100%; background: var(--codoc-bg); color: var(--
 #app, .codoc-shell { height: 100%; }
 .codoc-shell { display: grid; grid-template-columns: 240px 1fr; }
 .codoc-tree { border-right: 1px solid var(--codoc-faint); overflow: auto; padding: 8px 0; font-size: 12.5px; }
-.codoc-row { display: flex; align-items: center; gap: 6px; padding: 3px 10px; cursor: pointer; color: var(--codoc-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.codoc-row { display: flex; align-items: center; gap: 6px; padding: 3px 10px 3px calc(10px + var(--codoc-depth, 0) * 12px); cursor: pointer; color: var(--codoc-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .codoc-row:hover, .codoc-row.is-selected { color: var(--codoc-fg); background: var(--codoc-faint); }
-.codoc-l2 { padding-left: 22px; } .codoc-l3 { padding-left: 34px; } .codoc-l4 { padding-left: 46px; } .codoc-l5 { padding-left: 58px; } .codoc-l6 { padding-left: 70px; }
 .codoc-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: transparent; }
 .codoc-ch-human .codoc-dot { background: var(--codoc-human); }
 .codoc-ch-plan .codoc-dot { background: var(--codoc-plan); }

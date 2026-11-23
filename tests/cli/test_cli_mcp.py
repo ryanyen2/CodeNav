@@ -139,6 +139,23 @@ def test_no_build_takes_the_words_without_the_work(tmp_path):
     assert st.plans[res["plan_id"]].status == "accepted" and queued(st) == []
 
 
+def test_build_skips_a_group_whose_hand_off_the_applier_refuses(tmp_path):
+    from codoc.calculus.derive import queued
+    root, cd = seeded(tmp_path)
+    st = client.read(cd).store
+    theme = next(h.id for h in st.headings() if tools.title(st, h.id) == "Networking")
+    assert st.is_group(theme)
+    body = st.body(theme)
+    res = tools.propose(str(cd), ops=[{"kind": "amend", "feature_id": theme,
+                                       "blocks": [{"id": body[1].id, "text": "Every request on the wire."}]}],
+                        note="reword", root_dir=str(root))
+    assert res["ok"], res
+    r = runner.invoke(app, ["accept", res["plan_id"], "--root", str(root), "--build"])
+    assert r.exit_code == 0, r.output
+    st = client.read(cd).store
+    assert st.plans[res["plan_id"]].status == "accepted" and queued(st) == []
+
+
 def test_accepting_a_plan_that_adds_features_queues_each_of_them(tmp_path):
     """An `add` plan names no target — the headings it proposes do not exist
     when it opens — so handing off its target alone queued nothing at all."""

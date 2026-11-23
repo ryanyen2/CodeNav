@@ -81,7 +81,7 @@ export function gestureKeys(env: Env, openLink: () => boolean): Plugin[] {
     const tab = (delta: 1 | -1): Command => (state, _dispatch, view) => {
         const code = indentCode(state, delta);
         if (code) view!.dispatch(code);
-        else run(view!, indent(state, delta));
+        else run(view!, indent(state, delta, env));
         return true;
     };
 

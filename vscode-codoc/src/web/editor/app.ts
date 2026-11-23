@@ -6,9 +6,11 @@
  * builds the shell, tells the host it is ready, and from then on is driven by
  * the host's messages (wire.ts). The first projection mounts the editor. Each
  * later one is adopted by the editor and redraws the tree rows, the toolbar
- * and the margin. Toolbar buttons and the page's own keys (hand off, undo,
- * find) submit ops or ask the host for something; what undo needs to know is
- * kept in undo.ts.
+ * and the margin. The tree rows are also redrawn from the editor's own
+ * document on every change to it, so a rename or a move shows with the
+ * keystroke; the projection gives each row its phase. Toolbar buttons and the
+ * page's own keys (hand off, undo, find) submit ops or ask the host for
+ * something; what undo needs to know is kept in undo.ts.
  *
  * The page is the same in a VS Code webview and in a browser tab on the hub.
  * `acquireVsCodeApi` is VS Code's in the first and web/hub.ts's in the second.
@@ -69,41 +71,44 @@ main.append(toolbar, page, statusBar);
 shell.append(tree, main);
 root.append(shell);
 
-function titleOf(proj: Projection, fid: string): string {
-    const b = proj.blocks.find(x => x.id === fid);
-    const f = b?.fields.text as { text?: string } | undefined;
-    return f?.text?.trim() || 'Untitled';
-}
-
-/** Each row as last drawn. A projection arrives with every settle, and one
- *  that changed a single feature redraws that row and leaves the rest. */
+/** Each row as last drawn. The rows are redrawn on every change to the page,
+ *  and one that changed a single feature redraws that row and leaves the rest. */
 const rows = new Map<string, { key: string; row: HTMLElement }>();
 
-function renderTree(proj: Projection): void {
-    const heads = proj.blocks.filter(b => b.kind === 'heading');
-    const want = new Set(heads.map(h => h.id));
+/** The tree pane: one row per heading on the page, in the page's order,
+ *  indented by its depth in the tree. A feature with words of the viewer's the
+ *  projection does not show yet is `edited` now, which is what the projection
+ *  will say (`edited` comes first among the phases); a suggester's words
+ *  become a plan, so theirs wait for it. Otherwise the projection's phase. */
+function renderTree(): void {
+    if (!editor || !projection) return;
+    const proj = projection;
+    const feats = editor.outline();
+    const want = new Set(feats.map(f => f.fid));
     for (const [fid, r] of rows) if (!want.has(fid)) { r.row.remove(); rows.delete(fid); }
     let at: Element | null = tree.firstElementChild;
-    for (const h of heads) {
-        const phase: Phase = proj.phases[h.id] ?? 'synced';
-        const title = titleOf(proj, h.id);
-        const theirs = theirEdits(proj, h.id, actor);
-        const key = `${h.level}|${phase}|${title}|${selected === h.id}|${theirs}`;
-        let hit = rows.get(h.id);
+    for (const f of feats) {
+        const now = f.writing && decides();
+        const phase: Phase = now ? 'edited' : proj.phases[f.fid] ?? 'synced';
+        const theirs = now ? '' : theirEdits(proj, f.fid, actor);
+        const key = `${f.depth}|${phase}|${f.title}|${selected === f.fid}|${theirs}`;
+        let hit = rows.get(f.fid);
         if (!hit || hit.key !== key) {
-            const row = el('div', `codoc-row codoc-l${h.level} codoc-ch-${PHASE_CHANNEL[phase]}${selected === h.id ? ' is-selected' : ''}`);
-            row.dataset.fid = h.id;
+            const row = el('div', `codoc-row codoc-ch-${PHASE_CHANNEL[phase]}${selected === f.fid ? ' is-selected' : ''}`);
+            row.dataset.fid = f.fid;
+            row.style.setProperty('--codoc-depth', String(f.depth));
             const dot = el('span', `codoc-dot codoc-dot-${phase}${theirs ? ' is-theirs' : ''}`);
             dot.title = theirs || PHASE_LABEL[phase];
-            row.append(dot, el('span', 'codoc-row-title', title));
-            row.addEventListener('click', () => reveal(h.id));
+            row.append(dot, el('span', 'codoc-row-title', f.title));
+            const fid = f.fid;
+            row.addEventListener('click', () => reveal(fid));
             // Step the cursor off the row before removing it. `at` walks the
             // live children and usually points at the row being replaced;
             // `insertBefore` throws on a reference node that has been removed.
             if (at === hit?.row) at = at.nextElementSibling;
             hit?.row.remove();
             hit = { key, row };
-            rows.set(h.id, hit);
+            rows.set(f.fid, hit);
         }
         if (hit.row !== at) tree.insertBefore(hit.row, at);
         else at = at.nextElementSibling;
@@ -313,6 +318,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToPage>) => {
                     openCite: symbol => { if (terminal()) send({ kind: 'open-cite', symbol }); else notify('the code opens in the editor, not on the hub'); },
                     onConflict: (bid, conflict) => notify(bid ? `an edit could not apply (${conflict}); the block was reloaded` : conflict),
                     actor: () => actor,
+                    onChange: () => paint('the tree pane', renderTree),
                 });
                 timeline = new Timeline(page, () => editor?.view.dom ?? null);
                 margin = new Margin(page, () => editor?.view ?? null, {
@@ -328,7 +334,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToPage>) => {
             // Each pane is its own view of the one projection and is drawn
             // under `paint`, so a throw in one does not stop the others from
             // following the store.
-            paint('the tree pane', () => renderTree(proj));
+            paint('the tree pane', renderTree);
             paint('the toolbar', () => { renderToolbar(proj); renderStatus(); });
             paint('the margin', () => margin?.update(proj));
             if (history || undo.waiting) send({ kind: 'history' });
@@ -347,6 +353,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToPage>) => {
                 const refused = undo.onAcks(m.acks);
                 if (refused) notify(refused);
                 editor?.ack(m.acks);
+                paint('the tree pane', renderTree);
             }
             if (undo.waiting) send({ kind: 'history' });
             return;
@@ -359,7 +366,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToPage>) => {
             if (typeof status.actor === 'string' && status.actor !== actor) {
                 actor = status.actor;
                 editor?.repaint();
-                if (projection) renderTree(projection);
+                renderTree();
             }
             if (projection) renderToolbar(projection);
             renderStatus();

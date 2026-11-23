@@ -1,9 +1,12 @@
 /**
  * drag.ts: drag handles.
  *
- * A handle before every block; dropping it above or below another block moves
- * the dragged block, with everything it dominates, through `moveBlock`, which
- * is one recorded `block.move`.
+ * A handle before every block; dropping it on the upper or lower half of
+ * another block moves the dragged block, with everything it dominates, through
+ * `dropBlock` (commands.ts), which decides where that is and records one
+ * `block.move`. A heading lands at a feature boundary, which can be below the
+ * block under the pointer, so the drop line is drawn where it will land
+ * (`dropTarget`), not where the pointer is.
  *
  * The handle is a CSS `::before` on the block, not a widget decoration. It
  * never depends on what a block says, and one widget per block would cost
@@ -17,6 +20,9 @@
 import { Plugin } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 
+import { START } from '../calc/projection';
+import { dropBlock, dropTarget, type Env } from './commands';
+
 const MIME = 'application/x-codoc-bid';
 const HANDLE_LEFT = -34, HANDLE_WIDTH = 12, HANDLE_TOP = 0, HANDLE_HEIGHT = 22;   // must match app.css
 
@@ -27,7 +33,7 @@ function onHandle(el: HTMLElement, ev: MouseEvent): boolean {
     return x >= HANDLE_LEFT && x <= HANDLE_LEFT + HANDLE_WIDTH && y >= HANDLE_TOP && y <= HANDLE_TOP + HANDLE_HEIGHT;
 }
 
-export function dragPlugin(move: (bid: string, after: string | 'START') => void): Plugin {
+export function dragPlugin(env: Pick<Env, 'refuse'>): Plugin {
     let over: HTMLElement | null = null;
     let armed: HTMLElement | null = null;
     const clear = () => { over?.classList.remove('is-drop-above', 'is-drop-below'); over = null; };
@@ -61,7 +67,10 @@ export function dragPlugin(move: (bid: string, after: string | 'START') => void)
                     ev.preventDefault();
                     const t = targetBlock(view, ev);
                     clear();
-                    if (t) { over = t.dom; over.classList.add(t.below ? 'is-drop-below' : 'is-drop-above'); }
+                    const d = t && armed?.dataset.bid ? dropTarget(view.state.doc, armed.dataset.bid, t.bid, t.below) : null;
+                    // The line goes under the block it will follow, or over the first block.
+                    const line = d && (d.after === START ? blockDom(view, 0) : blockDom(view, d.after));
+                    if (d && line) { over = line; over.classList.add(d.after === START ? 'is-drop-above' : 'is-drop-below'); }
                     return true;
                 },
                 dragleave() { clear(); return false; },
@@ -72,9 +81,8 @@ export function dragPlugin(move: (bid: string, after: string | 'START') => void)
                     if (!bid) return false;
                     ev.preventDefault();
                     const t = targetBlock(view, ev);
-                    if (!t || t.bid === bid) return true;
-                    const after = t.below ? t.bid : previousBid(view, t.bid);
-                    if (after !== bid) move(bid, after);
+                    const g = t && dropBlock(view.state, bid, t.bid, t.below, env);
+                    if (g) view.dispatch(g.tr);
                     return true;
                 },
             },
@@ -82,16 +90,16 @@ export function dragPlugin(move: (bid: string, after: string | 'START') => void)
     });
 }
 
+/** The DOM of a top-level block, by id or by index. */
+function blockDom(view: EditorView, which: string | number): HTMLElement | null {
+    let at = -1;
+    view.state.doc.forEach((n, pos, i) => { if (at < 0 && (which === i || which === n.attrs.bid)) at = pos; });
+    return at < 0 ? null : view.nodeDOM(at) as HTMLElement | null;
+}
+
 function targetBlock(view: EditorView, ev: DragEvent): { bid: string; dom: HTMLElement; below: boolean } | null {
     const el = (ev.target as HTMLElement | null)?.closest?.('[data-bid]') as HTMLElement | null;
     if (!el || !view.dom.contains(el)) return null;
     const r = el.getBoundingClientRect();
     return { bid: el.dataset.bid!, dom: el, below: ev.clientY > r.top + r.height / 2 };
-}
-
-function previousBid(view: EditorView, bid: string): string | 'START' {
-    let prev: string | 'START' = 'START';
-    let found: string | 'START' = 'START';
-    view.state.doc.forEach(n => { if (n.attrs.bid === bid) found = prev; prev = n.attrs.bid as string; });
-    return found;
 }

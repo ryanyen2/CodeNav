@@ -134,6 +134,37 @@ describe('Tab', () => {
         expect(shadowFaults(m)).toEqual([]);
     });
 
+    it("Shift-Tab of a middle child makes it the parent's next sibling and leaves the later siblings with the parent", () => {
+        const m = mount([block('p', 'heading', 'P'), block('c1', 'heading', 'C1', 2), block('x', 'paragraph', 'x'),
+                         block('c2', 'heading', 'C2', 2), block('y', 'paragraph', 'y'), block('d', 'heading', 'D', 3),
+                         block('c3', 'heading', 'C3', 2), block('q', 'heading', 'Q')]);
+        select(m.view, posIn(m.view, 'c2', 1));
+        key(m.view, 'Tab', 9, { shiftKey: true });
+        expect(ids(m.view.state.doc).map(i => i.split(':')[1])).toEqual(['p', 'c1', 'x', 'c3', 'c2', 'y', 'd', 'q']);
+        expect(shape(m.view.state.doc)).toEqual(['heading:1', 'heading:2', 'paragraph', 'heading:2', 'heading:1', 'paragraph', 'heading:2', 'heading:1']);
+        expect(m.view.state.selection.from).toBe(posIn(m.view, 'c2', 1));        // the caret went with it
+        expect(sent(m)).toEqual([{ kind: 'block.move', target: { bid: 'c2' }, payload: { after: 'c3', level_delta: -1 } }]);
+        expect(shadowFaults(m)).toEqual([]);
+    });
+
+    it('takes a heading under a previous sibling of another level, one level below that sibling', () => {
+        // B (H3) and C (H2) are both children of A: C goes under B as an H4.
+        const m = mount([block('a', 'heading', 'A'), block('b', 'heading', 'B', 3), block('c', 'heading', 'C', 2)]);
+        select(m.view, posIn(m.view, 'c', 1));
+        key(m.view, 'Tab', 9);
+        expect(shape(m.view.state.doc)).toEqual(['heading:1', 'heading:3', 'heading:4']);
+        expect(sent(m)).toEqual([{ kind: 'block.move', target: { bid: 'c' }, payload: { after: 'b', level_delta: 2 } }]);
+    });
+
+    it('is refused when a heading in the range would go past level 6, and says so', () => {
+        const m = mount([block('a', 'heading', 'A'), block('b', 'heading', 'B'), block('c', 'heading', 'C', 6)]);
+        select(m.view, posIn(m.view, 'b', 1));
+        expect(key(m.view, 'Tab', 9)).toBe(true);
+        expect(shape(m.view.state.doc)).toEqual(['heading:1', 'heading:1', 'heading:6']);
+        expect(m.conflicts).toEqual(['a feature cannot go deeper than level 6']);
+        expect(sent(m)).toEqual([]);
+    });
+
     it('does nothing in a paragraph and keeps the key from leaving the editor', () => {
         const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'x')]);
         select(m.view, posIn(m.view, 'p', 1));

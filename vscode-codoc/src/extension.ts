@@ -73,7 +73,7 @@ async function runSetup(context: vscode.ExtensionContext, state: Workspace): Pro
             );
         }
         log.appendLine('codoc: starting the daemon…');
-        startDaemon(codoc, rootDir);
+        await startDaemon(codoc, rootDir);
         await vscode.commands.executeCommand('setContext', 'codoc.ready', true);
         void vscode.window.showInformationMessage('codoc is set up.', 'Open Tree').then(c => { if (c === 'Open Tree') void vscode.commands.executeCommand('codoc.open'); });
     } catch (err) {
@@ -120,12 +120,12 @@ export function activate(context: vscode.ExtensionContext): void {
     const reconcileDaemon = (): void => {
         if (!vscode.workspace.isTrusted || !state.rootDir || !state.initialized) return;
         const codoc = cachedCodoc(context);
-        if (codoc) startDaemon(codoc, state.rootDir);
+        if (codoc) void startDaemon(codoc, state.rootDir);
     };
     reconcileDaemon();
-    // The tick repaints too: a daemon that exits writes nothing, so no file
-    // event says it stopped.
-    const daemonTicker = setInterval(() => { reconcileDaemon(); paint(); }, DAEMON_RECONCILE_MS);
+    // The tick asks after the daemon and repaints too: a daemon that exits
+    // writes nothing, so no file event says it stopped.
+    const daemonTicker = setInterval(() => { reconcileDaemon(); void state.probe(); paint(); }, DAEMON_RECONCILE_MS);
     context.subscriptions.push({ dispose: () => clearInterval(daemonTicker) },
         vscode.workspace.onDidGrantWorkspaceTrust(() => reconcileDaemon()),
         state.onDidChange(() => reconcileDaemon()),
@@ -141,7 +141,9 @@ export function activate(context: vscode.ExtensionContext): void {
             resetDaemonBackoff();
             const codoc = cachedCodoc(context);
             if (!codoc) { void vscode.commands.executeCommand('codoc.setup'); return; }
-            if (!startDaemon(codoc, state.rootDir)) void vscode.window.showInformationMessage('A codoc daemon is already running for this repo.');
+            void startDaemon(codoc, state.rootDir).then(started => {
+                if (!started) void vscode.window.showInformationMessage('A codoc daemon is already running for this repo.');
+            });
         }),
         vscode.commands.registerCommand('codoc.open', async () => {
             if (!state.codocDir) { void vscode.window.showInformationMessage('Open a folder with a .codoc workspace, or run "codoc: Set up codoc".'); return; }

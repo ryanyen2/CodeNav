@@ -304,7 +304,8 @@ def accept(plan: str, root: str = ROOT,
 
     By default it also hands off what the editor's Accept hands off
     (`derive.accept_handoffs`): the features of a plan opened with `build`
-    (`codoc_propose`), which is a request to build. `--build` hands off any plan's features; `--no-build`
+    (`codoc_propose`), which is a request to build. `--build` hands off any plan's features
+    except a group (`Store.is_group`), whose hand-off the applier refuses; `--no-build`
     takes the words without the work. A delete plan is never handed off from
     here: removing the code is `codoc handoff --delete-code`.
     """
@@ -317,7 +318,8 @@ def accept(plan: str, root: str = ROOT,
     bodies = [{"kind": K.PLAN_ACCEPT, "target": {"pid": plan}, "payload": {}}]
     fids: list[str] = []
     if pl is not None and pl.kind != "delete":
-        fids = accept_handoffs(ws.store, pl) if build is None else plan_features(ws.store, pl) if build else []
+        fids = (accept_handoffs(ws.store, pl) if build is None
+                else [f for f in plan_features(ws.store, pl) if not ws.store.is_group(f)] if build else [])
     for fid in fids:
         bodies.append({"kind": K.FEATURE_HANDOFF, "target": {"fid": fid}, "payload": {}})
     _report(client.write(cd, client="cli", root_dir=root, bodies=bodies), "accepted")

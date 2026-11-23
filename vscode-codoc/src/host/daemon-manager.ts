@@ -4,9 +4,10 @@
  * One daemon serves a repository, whoever started it: this window, another
  * window, `codoc serve`, or a person in a terminal. `startDaemon` is safe to
  * call again and again, which is how extension.ts uses it: it does nothing
- * while this window's child is running or while the pidfile names a live
- * daemon (host/pidfile.ts). The daemon itself is the final arbiter. One that
- * starts beside another exits with status 3.
+ * while this window's child is running, while an earlier call is still asking
+ * whether a daemon runs, or while the pidfile names a live daemon
+ * (host/pidfile.ts). The daemon itself is the final arbiter. One that starts
+ * beside another exits with status 3.
  *
  * The child is spawned from an argument vector with no shell, only in a
  * trusted workspace, and its output goes to the "codoc" output channel. It is
@@ -36,6 +37,8 @@ let child: cp.ChildProcess | undefined;
 let spawnedAt = 0;
 let fastExits = 0;
 let gaveUpAnnounced = false;
+/** A call is asking the pidfile; a second call meanwhile would spawn a second child. */
+let asking = false;
 
 /** Clear the crash budget. For a start a person asked for. */
 export function resetDaemonBackoff(): void {
@@ -47,13 +50,18 @@ export function resetDaemonBackoff(): void {
  * Start the daemon for `rootDir` unless one is already running or it may not
  * run here. Returns true when this call spawned one.
  */
-export function startDaemon(codocPath: string, rootDir: string): boolean {
-    if (!vscode.workspace.isTrusted) return false;
+export async function startDaemon(codocPath: string, rootDir: string): Promise<boolean> {
+    if (!vscode.workspace.isTrusted || asking) return false;
     if (child && child.exitCode === null) return false;
     const codocDir = path.join(rootDir, '.codoc');
     if (!fs.existsSync(codocDir)) return false;
     if (fastExits >= MAX_FAST_EXITS) return false;
-    if (daemonRunning(codocDir)) return false;
+    asking = true;
+    try {
+        if (await daemonRunning(codocDir)) return false;
+    } finally {
+        asking = false;
+    }
 
     const log = output();
     log.appendLine(`$ ${codocPath} watch --root ${rootDir}`);

@@ -44,25 +44,31 @@ describe('daemonRunning', () => {
     afterEach(() => { fs.rmSync(codocDir, { recursive: true, force: true }); });
     const names = (pid: number | undefined) => fs.writeFileSync(path.join(codocDir, 'watch.pid'), String(pid));
 
-    it('is false with no pidfile', () => {
-        expect(daemonRunning(codocDir)).toBe(false);
+    it('is false with no pidfile', async () => {
+        expect(await daemonRunning(codocDir)).toBe(false);
     });
 
-    it('is false for a live pid another program has been given', () => {
+    it('is false for a live pid another program has been given', async () => {
         names(process.pid);
-        expect(daemonRunning(codocDir)).toBe(false);
+        expect(await daemonRunning(codocDir)).toBe(false);
     });
 
     it.skipIf(process.platform === 'win32')('is true while a codoc watch runs, and false once it has exited', async () => {
         const watch = cp.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)', 'codoc', 'watch']);
         try {
             names(watch.pid);
-            expect(daemonRunning(codocDir)).toBe(true);
+            expect(await daemonRunning(codocDir)).toBe(true);
+            expect(await daemonRunning(codocDir)).toBe(true);        // the second answer is the first one's verdict
         } finally {
             const exited = new Promise(resolve => watch.once('exit', resolve));
             watch.kill();
             await exited;
         }
-        expect(daemonRunning(codocDir)).toBe(false);
+        expect(await daemonRunning(codocDir)).toBe(false);       // the pid is gone, whatever ps said of it
+    });
+
+    it('does not run ps on the calling thread', () => {
+        const src = fs.readFileSync(path.resolve(__dirname, '../../host/pidfile.ts'), 'utf8');
+        expect(src).not.toMatch(/execFileSync|spawnSync|execSync/);
     });
 });

@@ -233,4 +233,29 @@ describe('the page', () => {
         expect(posted.map(m => m.kind)).toEqual(['submit']);
         expect((posted[0] as { subs: Submission[] }).subs.map(s => [s.kind, s.target, s.payload])).toEqual([['feature.handoff', { fid: 'h' }, {}]]);
     });
+
+    const row = (fid: string) => document.querySelector(`.codoc-row[data-fid="${fid}"]`) as HTMLElement;
+
+    it('indents each tree row by its depth in the tree, not by its level', () => {
+        // B (H3) and C (H2) are both A's children: depth 1, whatever the gap.
+        post({ kind: 'projection', proj: proj([block('a', 'heading', 'A'), block('b', 'heading', 'B', 3), block('c', 'heading', 'C', 2)], { head: 70 }) });
+        expect(['a', 'b', 'c'].map(fid => row(fid).style.getPropertyValue('--codoc-depth'))).toEqual(['0', '1', '1']);
+    });
+
+    it("draws a rename in the tree from the page's own document, before any projection, as edited", async () => {
+        expect(row('a').textContent).toBe('A');
+        expect(row('a').querySelector('.codoc-dot')!.classList.contains('codoc-dot-synced')).toBe(true);
+        post({ kind: 'find', replace: true });
+        const inputs = document.querySelectorAll('.codoc-find .codoc-find-input') as NodeListOf<HTMLInputElement>;
+        inputs[0].value = 'A';
+        inputs[0].dispatchEvent(new window.Event('input', { bubbles: true }));
+        inputs[1].value = 'Alpha';
+        (Array.from(document.querySelectorAll('.codoc-find .codoc-find-btn')).find(b => b.textContent === 'Replace') as HTMLButtonElement).click();
+        expect(row('a').textContent).toBe('Alpha');
+        expect(row('a').querySelector('.codoc-dot')!.classList.contains('codoc-dot-edited')).toBe(true);
+        expect(row('b').querySelector('.codoc-dot')!.classList.contains('codoc-dot-synced')).toBe(true);
+        posted.length = 0;
+        await sleep(400);                                    // the outbox's settle, so no timer outlives the page
+        expect(posted.map(m => m.kind)).toEqual(['submit']);
+    });
 });

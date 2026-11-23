@@ -3,10 +3,14 @@
  * "The editor's side").
  *
  * The projection is the truth for every block the person is not holding
- * (outbox.ts says which those are). A held block keeps its node, its place and
- * its shadow. Every other block whose `head` moved is rebuilt from the
- * projection, and blocks the projection added, dropped or re-ranked are
- * inserted, removed or moved.
+ * (outbox.ts says which those are). A held block keeps its node and its
+ * shadow. It keeps its place too when the page put it there and the
+ * projection does not show that yet: a block the page added, or one a move of
+ * the page's moved (`Outbox.placed`); it goes after the nearest block before
+ * it on the page that stays. Any other held block stands where the projection
+ * says. Every other block whose `head` moved is rebuilt from the projection,
+ * and blocks the projection added, dropped or re-ranked are inserted, removed
+ * or moved.
  *
  * When only words changed, the changed blocks are replaced in place. When a
  * block arrived, left or moved, the whole document is rebuilt in the
@@ -56,10 +60,10 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
         }
         const features = new Set<string>();
         for (const fid of new Set([...Object.keys(prev.phases), ...Object.keys(next.phases)])) {
-            if (prev.phases[fid] !== next.phases[fid] || !sameJson(prev.editors?.[fid], next.editors?.[fid])) features.add(fid);
+            if (prev.phases[fid] !== next.phases[fid] || !sameList(prev.editors?.[fid], next.editors?.[fid])) features.add(fid);
         }
         for (const fid of new Set([...Object.keys(prev.claims), ...Object.keys(next.claims)])) {
-            if (!sameJson(prev.claims[fid], next.claims[fid])) features.add(fid);
+            if (!sameList(prev.claims[fid], next.claims[fid])) features.add(fid);
         }
         for (const bid of changed) paints.mark(bid);
         if (features.size) for (const [bid, fid] of paints.featureOf) if (fid && features.has(fid)) paints.mark(bid);
@@ -111,13 +115,14 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
         // Re-read every block after a rebuild, and a refused block once it is free.
         // A block with an op in flight stays held either way.
         const held = outbox.held(next.frontier);
+        const placed = outbox.placed(held);
         const force = rebuilt ? new Set<string>() : outbox.reloadable(next.frontier);
         if (rebuilt) view.state.doc.forEach(n => { if (!held.has(n.attrs.bid)) force.add(n.attrs.bid as string); });
         const prev = shown.projection;
         shown.projection = next;
         const current: Array<{ bid: string; head: number }> = [];
         view.state.doc.forEach(n => current.push({ bid: n.attrs.bid as string, head: force.has(n.attrs.bid) ? -1 : n.attrs.head as number }));
-        const plan = adoptionPlan(current, next, held);
+        const plan = adoptionPlan(current, next, held, placed);
         if (!plan.length) {
             markPaints(prev, next, new Set(), false);
             view.dispatch(view.state.tr.setMeta(REPAINT, true));
@@ -157,7 +162,8 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
         for (const b of flowBlocks(next)) {
             const cur = currentNodes.get(b.id);
             // Held and absent: the person removed it and the projection predates that.
-            if (held.has(b.id) && !cur) continue;
+            // Placed: it keeps the page's place, below.
+            if ((held.has(b.id) && !cur) || placed.has(b.id)) continue;
             order.push(b.id);
             if (cur?.attrs.head !== b.head || force.has(b.id)) changed.add(b.id);
             if (cur && (held.has(b.id) || (cur.attrs.head === b.head && !force.has(b.id)))) { nodeFor.set(b.id, cur); continue; }
@@ -165,14 +171,17 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
             if (shadow) shadows.set(b.id, shadow);
             nodeFor.set(b.id, node);
         }
-        // A held block the projection does not know keeps the place the page
-        // gave it, after the block it follows now.
+        // A held block the projection does not know, and one the page moved,
+        // keep the place the page gave them: after the nearest block before
+        // them on the page that stays, which is what the op that put them
+        // there names.
         const page = [...currentNodes.keys()];
         page.forEach((bid, i) => {
             if (nodeFor.has(bid) || !held.has(bid)) return;
             nodeFor.set(bid, currentNodes.get(bid)!);
-            const at = i > 0 ? order.indexOf(page[i - 1]) : -1;
-            order.splice(at >= 0 ? at + 1 : 0, 0, bid);
+            let j = i - 1;
+            while (j >= 0 && !nodeFor.has(page[j])) j--;
+            order.splice(j >= 0 ? order.indexOf(page[j]) + 1 : 0, 0, bid);
         });
         for (const bid of currentNodes.keys()) if (!nodeFor.has(bid)) { shadows.delete(bid); outbox.forget(bid); }
         markPaints(prev, next, changed, rebuilt || order.join(' ') !== page.join(' '));
@@ -183,8 +192,19 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
     };
 }
 
-/** Deep equality for the small projection slices the paints read. Every
- *  projection is a fresh parse, so identity never holds. */
-function sameJson(a: unknown, b: unknown): boolean {
-    return a === b || JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+/** Equality for the projection slices the paints read: a feature's editors
+ *  (strings) or claims (flat records). Every projection is a fresh parse, so
+ *  identity holds only for the projection in hand adopted again; this
+ *  compares field by field and stops at the first difference. */
+function sameList(a: readonly unknown[] | undefined, b: readonly unknown[] | undefined): boolean {
+    if (a === b) return true;
+    if (!a?.length || !b?.length) return !a?.length && !b?.length;
+    return a.length === b.length && a.every((x, i) => x === b[i] || sameFields(x, b[i]));
+}
+
+function sameFields(x: unknown, y: unknown): boolean {
+    if (typeof x !== 'object' || typeof y !== 'object' || !x || !y) return false;
+    const kx = Object.keys(x);
+    return kx.length === Object.keys(y).length
+        && kx.every(k => (x as Record<string, unknown>)[k] === (y as Record<string, unknown>)[k]);
 }

@@ -19,11 +19,12 @@ stamps ``renewed``. A lease that names its process holds while that process
 lives, for at most an hour after its last renewal; one that names none lapses
 ``REALIZING_LEASE_SECONDS`` after its last renewal (``realizing_is_fresh``).
 
-A ``Publisher`` memoizes the per-block views on the cache keys of
-docs/model.md (a block's own head, the structural head, the plans head), so a settle in one paragraph
-re-renders that paragraph and not the tree. The memo is a pure-function cache:
-every key is a state counter the store advances when the answer can change, so
-a cold ``publish()`` and a warm one write the same bytes (a property test).
+A ``Publisher`` memoizes the per-block and per-feature views on the cache keys
+of docs/model.md (Cache keys), so a settle in one paragraph re-renders that
+paragraph and not the tree, and a move re-derives the features it changed and
+not every feature. The memo is a pure-function cache: every key is built from
+what the view reads, so a cold ``publish()`` and a warm one write the same
+bytes (a property test).
 """
 from __future__ import annotations
 
@@ -34,8 +35,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from codoc.calculus.derive import (
-    block_entry, export_markdown, export_spec, feature_claims, offered_plans, phase, projection, queued,
+    block_entry, editors, export_markdown, export_spec, feature_claims, offered_plans, phase, projection, queued,
 )
+from codoc.calculus.doc import HEADING
 from codoc.calculus.store import Store
 from codoc.calculus.window import history_window
 from codoc.daemon.pidfile import pid_alive
@@ -63,7 +65,7 @@ class Publisher:
     root_dir: str = "."
     _entries: dict[str, tuple] = field(default_factory=dict)    # bid -> (key, entry)
     _specs: dict[str, tuple] = field(default_factory=dict)      # bid -> (key, export spec)
-    _phases: dict[str, tuple] = field(default_factory=dict)     # fid -> (key, phase)
+    _phases: dict[str, tuple] = field(default_factory=dict)     # fid -> (key, (phase, editors))
     _claims: dict[str, tuple] = field(default_factory=dict)     # fid -> (key, claims)
     _written: tuple | None = None                               # (store.pos, lease fresh, language)
 
@@ -77,9 +79,35 @@ class Publisher:
         return (store.block_head.get(bid, 0), store.plans_head)
 
     @staticmethod
-    def _feature_key(store: Store, fid: str, realizing: set[str]) -> tuple:
-        heads = [store.block_head.get(b.id, 0) for b in store.body(fid)]
-        return (store.structural_head, max(heads, default=0), store.plans_head, fid in realizing)
+    def _feature_keys(store: Store, realizing: set[str]) -> dict[str, tuple]:
+        """Every live feature's key (docs/model.md, Cache keys), in one walk
+        over the order: the ids of ``body(f)`` in order, the largest
+        ``block_head`` over them and over the blocks removed from its
+        description (``store.removed``), whether the next live heading is
+        deeper (with ``f``'s bindings, which its head covers, that is
+        ``Store.is_group``), the plans head, the plans offered for a verdict,
+        and whether ``f`` is realizing. Where the feature sits is not in it: a
+        move re-derives the features whose body it changed."""
+        heads, removed = store.block_head, store.removed
+        offered = tuple(sorted(p.id for p in offered_plans(store)))
+        keys: dict[str, tuple] = {}
+        h, ids, top = None, [], 0
+
+        def close(next_level: int) -> None:
+            gone = max((heads.get(i, 0) for i in removed.get(h.id, ())), default=0)
+            keys[h.id] = (tuple(ids), top, gone, next_level > h.level, store.plans_head, offered, h.id in realizing)
+
+        for b in store.ordered():
+            if b.kind == HEADING:
+                if h is not None:
+                    close(b.level)
+                h, ids, top = b, [b.id], heads.get(b.id, 0)
+            elif h is not None:
+                ids.append(b.id)
+                top = max(top, heads.get(b.id, 0))
+        if h is not None:
+            close(0)
+        return keys
 
     def _memo(self, cache: dict, key: tuple, ident: str, compute):
         hit = cache.get(ident)
@@ -89,14 +117,17 @@ class Publisher:
         cache[ident] = (key, value)
         return value
 
-    def _feature_keys(self, store: Store, realizing: set[str]) -> dict[str, tuple]:
-        return {h.id: self._feature_key(store, h.id, realizing) for h in store.headings()}
+    def _phase(self, store: Store, fid: str, key: tuple, realizing: set[str]) -> tuple[str, list[str]]:
+        """``(phase, editors)``: phase reads editors, so they share a key."""
+        def compute():
+            who = editors(store, fid)
+            return phase(store, fid, realizing, who), who
+        return self._memo(self._phases, key, fid, compute)
 
     # ── views ──────────────────────────────────────────────────────────────
     def phases(self, store: Store, realizing: set[str] = frozenset(), keys: dict[str, tuple] | None = None) -> dict[str, str]:
         keys = keys if keys is not None else self._feature_keys(store, realizing)
-        return {fid: self._memo(self._phases, key, fid, lambda fid=fid: phase(store, fid, realizing))
-                for fid, key in keys.items()}
+        return {fid: self._phase(store, fid, key, realizing)[0] for fid, key in keys.items()}
 
     def projection(self, store: Store, phases: dict[str, str], realizing: set[str] = frozenset(),
                    keys: dict[str, tuple] | None = None) -> dict:
@@ -104,8 +135,8 @@ class Publisher:
         return projection(
             store, phases=phases,
             entry=lambda s, b: self._memo(self._entries, self._entry_key(s, b.id), b.id, lambda: block_entry(s, b)),
-            claims=lambda s, fid: self._memo(self._claims, keys.get(fid) or self._feature_key(s, fid, realizing), fid,
-                                             lambda: feature_claims(s, fid)))
+            claims=lambda s, fid: self._memo(self._claims, keys[fid], fid, lambda: feature_claims(s, fid)),
+            editors_of=lambda s, fid: self._phase(s, fid, keys[fid], realizing)[1])
 
     def export(self, store: Store) -> str:
         return export_markdown(store, spec=lambda s, b: self._memo(

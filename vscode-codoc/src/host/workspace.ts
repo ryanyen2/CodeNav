@@ -5,6 +5,8 @@
  * whether that root has been initialised, whether a daemon is running, and the
  * daemon's `status.json` for the status bar. `Workspace` watches the files
  * those answers come from and fires `onDidChange` when any of them changes.
+ * Whether a daemon runs is asked asynchronously (`probe`), so the status bar
+ * can be a moment behind; the relay in provider.ts never waits for it.
  *
  * One root per window: the first workspace folder that contains `.codoc`, or
  * the first folder when none does.
@@ -21,6 +23,8 @@ export class Workspace implements vscode.Disposable {
     readonly rootDir: string | null;
     status: Status = {};
     provisioning = false;
+    /** Whether a daemon runs here, as last probed. */
+    daemonRunning = false;
     private readonly emitter = new vscode.EventEmitter<void>();
     readonly onDidChange = this.emitter.event;
     private readonly subs: vscode.Disposable[] = [];
@@ -44,16 +48,21 @@ export class Workspace implements vscode.Disposable {
         return !!this.codocDir && fs.existsSync(path.join(this.codocDir, 'log'));
     }
 
-    get daemonRunning(): boolean {
-        return !!this.codocDir && daemonRunning(this.codocDir);
-    }
-
     refresh(): void {
         try {
             this.status = JSON.parse(fs.readFileSync(path.join(this.codocDir!, 'status.json'), 'utf8')) as Status;
         } catch {
             this.status = {};
         }
+        this.emitter.fire();
+        void this.probe();
+    }
+
+    /** Ask again whether a daemon runs, and fire when the answer changed. */
+    async probe(): Promise<void> {
+        const up = !!this.codocDir && await daemonRunning(this.codocDir);
+        if (up === this.daemonRunning) return;
+        this.daemonRunning = up;
         this.emitter.fire();
     }
 

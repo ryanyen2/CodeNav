@@ -34,6 +34,9 @@ export const GESTURE_CIDS = 'codoc:cids';
 /** Transaction meta: an adoption replaced the whole document in one step. A
  *  plugin that keeps state per block rebuilds on this instead of mapping. */
 export const REPLACED = 'codoc:replaced';
+/** Transaction meta: the blocks a gesture moved. The page holds them, and keeps
+ *  them where it put them until a projection shows the move (outbox.ts). */
+export const MOVED = 'codoc:moved';
 
 export interface Gesture { tr: Transaction; ops: OpBody[]; cids: string[] }
 
@@ -58,8 +61,8 @@ function blockAt(state: EditorState, pos: number): { node: PMNode; pos: number; 
 }
 
 /** A gesture's transaction, tagged with its ops. */
-export function done(tr: Transaction, ops: OpBody[], cids: string[] = []): Gesture {
-    return { tr: tr.setMeta(RECORDED, ops).setMeta(GESTURE_CIDS, cids).setMeta('addToHistory', false), ops, cids };
+export function done(tr: Transaction, ops: OpBody[], cids: string[] = [], moved: string[] = []): Gesture {
+    return { tr: tr.setMeta(RECORDED, ops).setMeta(GESTURE_CIDS, cids).setMeta(MOVED, moved).setMeta('addToHistory', false), ops, cids };
 }
 
 export const isLevelled = (kind: string): boolean => kind === 'heading' || ITEMS.has(kind);
@@ -428,28 +431,76 @@ export function paragraphAfter(state: EditorState, env: Env): Gesture | null {
     return done(tr, [{ kind: 'block.add', target: { bid: nb }, payload: { kind: 'paragraph', after: b.node.attrs.bid } }]);
 }
 
+/** A heading on the page: its index among the top-level blocks, its level, its
+ *  parent's index (-1 for none) and its depth in the tree. The parent is the
+ *  nearest preceding heading with a lower level, whatever the gap
+ *  (docs/model.md, "Features"), so an H3 right under an H1 is at depth 1. */
+export interface Head { index: number; level: number; parent: number; depth: number }
+
+export function heads(doc: PMNode): Head[] {
+    const out: Head[] = [], open: Head[] = [];
+    doc.forEach((n, _pos, index) => {
+        if (n.type.name !== 'heading') return;
+        const level = n.attrs.level as number;
+        while (open.length && open[open.length - 1].level >= level) open.pop();
+        const h = { index, level, parent: open.length ? open[open.length - 1].index : -1, depth: open.length };
+        open.push(h);
+        out.push(h);
+    });
+    return out;
+}
+
+/** The id of the block before top-level index `i`, or START. */
+const before = (doc: PMNode, i: number): string => (i > 0 ? doc.child(i - 1).attrs.bid as string : START);
+
 /**
  * Tab / Shift-Tab. A list item goes one level deeper or shallower. A heading
- * does too, with everything under it: a `block.move` of the heading to where
- * it already is, after the block before it, with `level_delta`, which the
- * applier applies to every heading in the range. Anything else: null.
+ * moves with everything under it, as an outliner moves a row, in one
+ * `block.move`:
+ *
+ * - Tab makes it the last child of its previous sibling, where it already
+ *   stands, one level below that sibling. With no previous sibling, nothing.
+ * - Shift-Tab makes it its parent's next sibling, at the parent's level: it
+ *   goes after the whole of the parent's range, so the siblings after it stay
+ *   with the parent. A heading with no parent stays.
+ *
+ * A move that would take a heading in the range past level 6 is refused.
+ * Anything else: null.
  */
-export function indent(state: EditorState, delta: 1 | -1): Gesture | null {
+export function indent(state: EditorState, delta: 1 | -1, env?: Pick<Env, 'refuse'>): Gesture | null {
     const b = blockAt(state, state.selection.from);
     if (!b) return null;
     const kind = kindOf(b.node);
-    const level = (b.node.attrs.level as number) + delta;
-    if (!isLevelled(kind) || level < 1 || level > MAX_LEVEL) return null;
     const bid = b.node.attrs.bid as string;
     if (ITEMS.has(kind)) {
+        const level = (b.node.attrs.level as number) + delta;
+        if (level < 1 || level > MAX_LEVEL) return null;
         const tr = state.tr.setNodeMarkup(b.pos, undefined, { ...b.node.attrs, level });
         return done(tr, [{ kind: 'block.set', target: { bid, path: 'level' }, payload: { value: level } }]);
     }
-    const after = b.index > 0 ? state.doc.child(b.index - 1).attrs.bid as string : START;
-    const g = moveBlock(state, bid, after, delta);
+    if (kind !== 'heading') return null;
+    const doc = state.doc;
+    const hs = heads(doc);
+    const i = hs.findIndex(h => h.index === b.index), h = hs[i];
+    let after = before(doc, b.index), level: number;
+    if (delta > 0) {
+        let sib = i - 1;
+        while (sib >= 0 && hs[sib].parent !== h.parent) sib--;
+        if (sib < 0) return null;
+        level = hs[sib].level + 1;
+    } else {
+        if (h.parent < 0) return null;
+        const [, end] = dominatedRange(doc, b.index), [, parentEnd] = dominatedRange(doc, h.parent);
+        if (parentEnd > end) after = doc.child(parentEnd - 1).attrs.bid as string;
+        level = doc.child(h.parent).attrs.level as number;
+    }
+    const g = moveBlock(state, bid, after, level - h.level, env);
     if (!g) return null;
-    const { anchor, head } = state.selection;
-    g.tr.setSelection(TextSelection.create(g.tr.doc, anchor, head));
+    // The caret stays where it was in the heading, wherever the heading went.
+    let at = 0;
+    g.tr.doc.forEach((n, pos) => { if (n.attrs.bid === bid) at = pos; });
+    const shift = at - b.pos, inside = (p: number) => Math.min(Math.max(p + shift, at + 1), at + 1 + b.node.content.size);
+    g.tr.setSelection(TextSelection.create(g.tr.doc, inside(state.selection.anchor), inside(state.selection.head)));
     return g;
 }
 
@@ -467,22 +518,33 @@ function dominatedRange(doc: PMNode, index: number): [number, number] {
     return [index, end];
 }
 
-/** Move a block (with what it dominates) to directly after `afterBid` (or START). */
-export function moveBlock(state: EditorState, bid: string, afterBid: string, levelDelta = 0): Gesture | null {
+/** Move a block (with what it dominates) to directly after `afterBid` (or
+ *  START), shifting every heading in the range by `levelDelta`. Null when it
+ *  would land inside its own range, or change nothing; refused when a heading
+ *  would leave levels 1 to 6. */
+export function moveBlock(state: EditorState, bid: string, afterBid: string, levelDelta = 0, env?: Pick<Env, 'refuse'>): Gesture | null {
     const doc = state.doc;
     let idx = -1, afterIdx = -1;
     doc.forEach((n, _pos, i) => { if (n.attrs.bid === bid) idx = i; if (n.attrs.bid === afterBid) afterIdx = i; });
     if (idx < 0 || (afterBid !== START && afterIdx < 0)) return null;
     const [s, e] = dominatedRange(doc, idx);
     if (afterBid !== START && afterIdx >= s && afterIdx < e) return null;
+    const inPlace = afterBid === START ? s === 0 : afterIdx === s - 1;
+    if (inPlace && !levelDelta) return null;
     const nodes: PMNode[] = [];
     let start = 0, end = 0;
     doc.forEach((n, pos, i) => { if (i === s) start = pos; if (i === e - 1) end = pos + n.nodeSize; if (i >= s && i < e) nodes.push(n); });
+    // The applier would clamp each level; a feature that silently became its
+    // own parent's sibling is not what the person asked for.
+    if (nodes.some(n => n.type.name === 'heading' && (n.attrs.level + levelDelta < 1 || n.attrs.level + levelDelta > MAX_LEVEL))) {
+        env?.refuse?.(`a feature cannot go deeper than level ${MAX_LEVEL}`);
+        return null;
+    }
     const moved = nodes.map(n => n.type.name === 'heading' && levelDelta
-        ? n.type.create({ ...n.attrs, level: clampLevel(n.attrs.level + levelDelta) }, n.content, n.marks)
+        ? n.type.create({ ...n.attrs, level: n.attrs.level + levelDelta }, n.content, n.marks)
         : n);
     let tr = state.tr;
-    if (afterBid === START ? s === 0 : afterIdx === s - 1) {
+    if (inPlace) {
         // In place: one replace. Deleting first could empty the document,
         // which ProseMirror refills with a block of its own.
         tr = tr.replaceWith(start, end, moved);
@@ -492,7 +554,57 @@ export function moveBlock(state: EditorState, bid: string, afterBid: string, lev
         if (afterBid !== START) tr.doc.forEach((n, pos) => { if (n.attrs.bid === afterBid) insertAt = pos + n.nodeSize; });
         tr = tr.insert(insertAt, moved);
     }
-    return done(tr, [{ kind: 'block.move', target: { bid }, payload: { after: afterBid, level_delta: levelDelta } }]);
+    return done(tr, [{ kind: 'block.move', target: { bid }, payload: { after: afterBid, level_delta: levelDelta } }], [],
+                nodes.map(n => n.attrs.bid as string));
+}
+
+/**
+ * Where a dragged block lands (drag.ts), dropped on the upper or lower half of
+ * block `on`, as one `block.move`. Any block but a heading goes just before or
+ * just after `on`. A heading goes with its range, and only to a feature
+ * boundary, so no feature's heading is parted from its body:
+ *
+ * - on the upper half of a heading's line, it becomes that heading's previous
+ *   sibling, at its level;
+ * - anywhere else in a feature (the lower half of its heading's line, any
+ *   block of its body), it goes right after that feature's body: as its first
+ *   child, at the level of the child it now precedes, when the feature has
+ *   children; as its next sibling, at the feature's level, when it has none;
+ * - on a block before the first heading, it goes before that heading, at its level.
+ *
+ * The range's headings shift by what that takes (`moveBlock` refuses past
+ * level 6). Null when nothing would change, or when `on` is inside the range.
+ */
+export function dropBlock(state: EditorState, bid: string, on: string, below: boolean, env?: Pick<Env, 'refuse'>): Gesture | null {
+    const d = dropTarget(state.doc, bid, on, below);
+    return d && moveBlock(state, bid, d.after, d.levelDelta, env);
+}
+
+/** Where `dropBlock` puts `bid`: after which block, and the shift of its
+ *  headings' levels. The drag handle draws its drop line there. Null when
+ *  `on` is the block itself or inside its range. */
+export function dropTarget(doc: PMNode, bid: string, on: string, below: boolean): { after: string; levelDelta: number } | null {
+    let idx = -1, t = -1;
+    doc.forEach((n, _pos, i) => { if (n.attrs.bid === bid) idx = i; if (n.attrs.bid === on) t = i; });
+    if (idx < 0 || t < 0 || idx === t) return null;
+    if (doc.child(idx).type.name !== 'heading') return { after: below ? on : before(doc, t), levelDelta: 0 };
+    const [s, e] = dominatedRange(doc, idx);
+    if (t >= s && t < e) return null;
+    const isHead = (i: number) => i < doc.childCount && doc.child(i).type.name === 'heading';
+    let f = t;                                   // the feature `on` is in
+    while (f >= 0 && !isHead(f)) f--;
+    const into = f >= 0 && (f !== t || below) ? f : -1;
+    // Land before the next heading: the end of `into`'s body, or `on` itself, or the first heading.
+    let at = into >= 0 ? f + 1 : f < 0 ? t + 1 : t;
+    while (at < doc.childCount && !isHead(at)) at++;
+    // The range already stands there when `at` is its start or its end.
+    const home = at === s || at === e;
+    const n = at === s ? e : at;
+    const next = n < doc.childCount ? doc.child(n).attrs.level as number : 0;   // the heading it will precede; 0: none
+    const own = doc.child(idx).attrs.level as number;
+    const fl = into >= 0 ? doc.child(into).attrs.level as number : 0;
+    const level = into >= 0 ? (next > fl ? next : fl) : (next || own);
+    return { after: home ? before(doc, s) : before(doc, at), levelDelta: level - own };
 }
 
 /** Delete a feature: its heading and own body; its child headings go up one

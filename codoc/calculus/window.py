@@ -54,6 +54,17 @@ def _fields(store: Store, bid: str) -> tuple[str, ...]:
 def history_window(store: Store, limit: int = 200) -> dict:
     ops = [o for o in store.ops[-limit:] if o.conflict is None]
     clones: dict[tuple[str, str], Text] = {}
+    # Which clones may hold characters of an op, and the order the clones were
+    # made in, so `holders` looks only at those and still lists its hits in the
+    # clones' order. A superset: a clone gets an entry when it is made and
+    # again after a split or a merge moves characters into it, which are the
+    # only ways characters change fields; kills and revives keep them in place.
+    where: dict[str, set[tuple[str, str]]] = {}
+    made: dict[tuple[str, str], int] = {}
+
+    def index(key: tuple[str, str]) -> None:
+        for s in clones[key].segs:
+            where.setdefault(s.op, set()).add(key)
 
     def clone(bid: str, path: str) -> Text | None:
         key = (bid, path)
@@ -62,13 +73,16 @@ def history_window(store: Store, limit: int = 200) -> dict:
             if b is None or not isinstance(b.content.get(path), Text):
                 return None
             clones[key] = b.content[path].clone()
+            made[key] = len(made)
+            index(key)
         return clones[key]
 
     def holders(path: str, chars: list[Segment], default: str | None = None) -> list[tuple[str, str]]:
         """Every field holding any of these characters as the walk has them
         now: the clones first, today's store when none of them does, and the
         block the op named when the store has lost them too."""
-        hit = [k for k, t in clones.items() if k[1] == path and _holds_any(t, chars)]
+        maybe = {k for op, _, _ in chars for k in where.get(op, ()) if k[1] == path}
+        hit = sorted((k for k in maybe if _holds_any(clones[k], chars)), key=made.__getitem__)
         if not hit:
             for op, _, _ in chars:
                 for b, p in store.holders(op):
@@ -140,6 +154,7 @@ def history_window(store: Store, limit: int = 200) -> dict:
             first.merge(second)
             if p.get("new_first"):
                 head.segs, head.marks, tail.segs, tail.marks = tail.segs, tail.marks, [], []
+            index((p.get("bid") or t["bid"], path))
         elif o.kind == K.BLOCK_MERGE:
             into, dead = clone(t["into"], path), clone(t["bid"], path)
             if into is None or dead is None:
@@ -152,6 +167,7 @@ def history_window(store: Store, limit: int = 200) -> dict:
             else:
                 tail = into.split(START if at == END else at)
                 dead.segs, dead.marks = tail.segs, tail.marks
+            index((t["bid"], path))
         elif o.kind in K.TURNS:
             for st, undo in _unapplied(o):
                 if st["do"] in ("kill", "revive"):

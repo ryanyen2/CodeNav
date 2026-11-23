@@ -20,7 +20,14 @@
  * Adoption leaves held blocks alone. `held` is that one predicate. Without the
  * first a projection overwrites words the daemon has not seen. Without the
  * last, an older projection arriving after the ack takes the acked words away
- * again.
+ * again. A move holds every block it moved, and while they are held they keep
+ * the place the page gave them (`placed`): a projection that predates the move
+ * does not get to put them back.
+ *
+ * `writing` says which blocks hold words of the page's own that no adopted
+ * projection shows yet, so the tree pane can show their feature `edited` at
+ * once. A move, a split or a change of kind is layout, not writing
+ * (docs/model.md, "Phase").
  */
 import type { Node as PMNode } from '@tiptap/pm/model';
 import type { Transaction } from '@tiptap/pm/state';
@@ -30,7 +37,7 @@ import { inFrontier, type Ack, type OpBody, type Submission } from '../calc/proj
 import { Recorder, reconcile } from '../calc/recorder';
 import type { Shadow } from '../calc/shadow';
 import type { CardFields } from './card';
-import { GESTURE_CIDS, RECORDED } from './commands';
+import { GESTURE_CIDS, MOVED, RECORDED } from './commands';
 
 const SETTLE_MS = 350;
 
@@ -50,6 +57,10 @@ export class Outbox {
     private readonly stale = new Set<string>();
     /** The ops the daemon applied for this page that no adopted projection covers yet. */
     readonly applied = new Set<string>();
+    /** Blocks a gesture of this page moved, while they are held. */
+    private readonly moved = new Set<string>();
+    /** Block → its newest op that changed words: the client id, and the op once applied. */
+    private readonly wrote = new Map<string, { cid: string; op?: string }>();
 
     /** `cards` holds the field shadows of card blocks (card.ts), which an ack resolves too. */
     constructor(private readonly shadows: Map<string, Shadow>,
@@ -66,7 +77,10 @@ export class Outbox {
             // An empty list is not a gesture. Adoption and the NFC fix-up carry
             // the tag only to pass the structural guard, and holding the blocks
             // they moved would wait for an ack nobody sends.
-            if (tagged.length) this.queue(tagged, (tr.getMeta(GESTURE_CIDS) as string[]) ?? [], bornOrGone(tr));
+            if (!tagged.length) return;
+            const moved = (tr.getMeta(MOVED) as string[] | undefined) ?? [];
+            for (const bid of moved) this.moved.add(bid);
+            this.queue(tagged, (tr.getMeta(GESTURE_CIDS) as string[]) ?? [], [...bornOrGone(tr), ...moved]);
             return;
         }
         if (!tr.docChanged) return;
@@ -139,6 +153,7 @@ export class Outbox {
             // the block that dies as much as the one that survives, and a split
             // about the one it mints.
             for (const bid of [op.target.bid, op.target.into, op.target.fid, op.payload?.new]) hold(bid, cid);
+            if (writes(op) && typeof op.target.bid === 'string') this.wrote.set(op.target.bid, { cid });
             this.pending.push({ cid, batch: this.batch, ...op });
         }
         for (const bid of holds) hold(bid, first || newCid());
@@ -174,6 +189,11 @@ export class Outbox {
                     if (set.size === 0) this.unacked.delete(bid);
                 }
             }
+            for (const [bid, w] of this.wrote) {
+                if (w.cid !== a.cid) continue;
+                if (a.op && !a.conflict) w.op = a.op;
+                else this.wrote.delete(bid);
+            }
             if (a.op && !a.conflict) {
                 this.applied.add(a.op);
                 for (const bid of waiting) {
@@ -197,6 +217,22 @@ export class Outbox {
         return out;
     }
 
+    /** Of the `held` blocks, the ones the page moved: they keep the page's
+     *  place. A moved block no longer held is answered, and forgotten here. */
+    placed(held: ReadonlySet<string>): Set<string> {
+        for (const bid of this.moved) if (!held.has(bid)) this.moved.delete(bid);
+        return new Set(this.moved);
+    }
+
+    /** The blocks holding words of the page's own that a projection with this
+     *  frontier does not show: unacked, applied after it, or still composing. */
+    writing(frontier: Record<string, number>): Set<string> {
+        const out = new Set<string>(this.composed);
+        for (const [bid, card] of this.cards) if (card.composing) out.add(bid);
+        for (const [bid, w] of this.wrote) if (!w.op || !inFrontier(w.op, frontier)) out.add(bid);
+        return out;
+    }
+
     /** The refused blocks a projection with this frontier may now replace:
      *  none of their ops in flight, and their last applied op in it. Each is
      *  returned once. */
@@ -210,6 +246,7 @@ export class Outbox {
     /** A projection with this frontier was adopted: its runs now say who wrote the ops it covers. */
     covered(frontier: Record<string, number>): void {
         for (const op of this.applied) if (inFrontier(op, frontier)) this.applied.delete(op);
+        for (const [bid, w] of this.wrote) if (w.op && inFrontier(w.op, frontier)) this.wrote.delete(bid);
     }
 
     /** The daemon rebuilt its store (a commit, a checkout, a fold), so the ops
@@ -218,12 +255,20 @@ export class Outbox {
     rebuilt(): void {
         this.lastOp.clear();
         this.stale.clear();
+        for (const [bid, w] of this.wrote) if (w.op) this.wrote.delete(bid);
     }
 
     /** A block has left the page for good. */
     forget(bid: string): void {
         this.lastOp.delete(bid);
     }
+}
+
+/** Whether an op changes a block's words: what makes its feature `edited`. */
+function writes(op: OpBody): boolean {
+    if (op.kind === 'text.insert' || op.kind === 'text.delete') return true;
+    const content = op.kind === 'block.add' ? op.payload?.content as Record<string, unknown> | undefined : undefined;
+    return !!content && Object.values(content).some(v => !!v);
 }
 
 /** The blocks a gesture put on the page or took off it. They are held with the

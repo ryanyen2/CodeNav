@@ -66,10 +66,13 @@ export interface AdoptionStep {
 
 /**
  * What to do to bring the document's blocks in line with the projection,
- * leaving `held` blocks exactly as they are. Order is the
- * projection's; a held block keeps its content but takes its projected place.
+ * leaving `held` blocks exactly as they are. Order is the projection's; a held
+ * block keeps its content but takes its projected place, except a `placed` one
+ * (the page moved it, and the projection predates that), whose place is the
+ * page's and is not compared.
  */
-export function adoptionPlan(current: Array<{ bid: string; head: number }>, proj: Projection, held: ReadonlySet<string>): AdoptionStep[] {
+export function adoptionPlan(current: Array<{ bid: string; head: number }>, proj: Projection, held: ReadonlySet<string>,
+                             placed: ReadonlySet<string> = new Set()): AdoptionStep[] {
     const target = flowBlocks(proj);
     const have = new Map(current.map((c, i) => [c.bid, { ...c, index: i }]));
     const want = new Map(target.map((b, i) => [b.id, { b, index: i }]));
@@ -85,8 +88,8 @@ export function adoptionPlan(current: Array<{ bid: string; head: number }>, proj
         else if (!held.has(b.id) && c.head !== b.head) steps.push({ kind: 'replace', bid: b.id, index: i });
     });
     // Order: any block whose relative position changed moves.
-    const kept = current.filter(c => want.has(c.bid)).map(c => c.bid);
-    const wantedOrder = target.map(b => b.id).filter(id => have.has(id));
+    const kept = current.filter(c => want.has(c.bid) && !placed.has(c.bid)).map(c => c.bid);
+    const wantedOrder = target.map(b => b.id).filter(id => have.has(id) && !placed.has(id));
     kept.forEach((bid, i) => { if (wantedOrder[i] !== bid) steps.push({ kind: 'move', bid, index: wantedOrder.indexOf(bid) }); });
     return steps;
 }

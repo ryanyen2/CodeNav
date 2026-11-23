@@ -19,7 +19,8 @@ mutation that changes them:
                       derived views: a block's own head advances whenever an op
                       changes it, the structural head on any add/delete/move/
                       level change, the plans head on any plan or verdict. A
-                      view keyed on these may be memoized (``daemon.publish``)
+                      view keyed on these may be memoized (``daemon.publish``,
+                      docs/model.md, Cache keys)
 """
 from __future__ import annotations
 
@@ -367,6 +368,23 @@ class Store:
 
     def headings(self) -> list[Block]:
         return [b for b in self.ordered() if b.kind == HEADING]
+
+    def is_group(self, fid: str) -> bool:
+        """A live heading with a child heading (the next live heading is
+        deeper) and no bindings of its own: it groups features and is not one
+        to build (docs/model.md, Phase). A person's words in it are recorded as
+        anywhere else, but they are not a request: they make it neither
+        `edited` nor queued."""
+        b = self.blocks.get(fid)
+        if b is None or b.kind != HEADING or not b.live:
+            return False
+        for j in range(self._index_of(fid) + 1, len(self.order)):
+            n = self.blocks[self.order[j][1]]
+            if n.live and n.kind == HEADING:
+                # ponytail: O(bindings) for a heading with a child; an index of
+                # bindings by feature if a tree of thousands of parents shows it.
+                return n.level > b.level and not any(x.feature == fid for x in self.bindings.values())
+        return False
 
     def live_neighbours_of(self, bid: str) -> tuple[str | None, str | None]:
         """The live blocks immediately before and after ``bid`` in the reading
