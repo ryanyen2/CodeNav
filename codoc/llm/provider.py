@@ -4,7 +4,8 @@
 variables it leaves unset from a ``.env`` (``_fill_from_dotenv``). The provider
 is ``CODOC_PROVIDER`` when set; otherwise ``openai`` when ``OPENAI_API_KEY`` is
 set, else ``anthropic`` when ``ANTHROPIC_API_KEY`` is set, else ``claude``.
-``fast_llm_config`` picks the cheaper model for the high-volume passes.
+``fast_llm_config`` lets ``CODOC_MODEL_FAST`` give the high-volume passes
+another model.
 
 **Calling.** ``complete`` sends one prompt to OpenAI, Anthropic, Ollama, or
 Claude Code. Claude Code (provider ``claude``, the default) needs no API key: it
@@ -14,8 +15,8 @@ runs the ``claude`` CLI in headless JSON mode under the user's Claude login.
 Environment variables:
     CODOC_PROVIDER          LLM provider: "openai" | "anthropic" | "ollama" | "claude"
                             (default: inferred from which key is present, else "claude")
-    CODOC_MODEL             Model name  (per-provider default: gpt-5.4-mini / claude-sonnet-4-6 / sonnet)
-    CODOC_MODEL_FAST        Model for the high-volume extraction calls only
+    CODOC_MODEL             Model name  (per-provider default: gpt-6-luna / claude-haiku-5-5 / haiku)
+    CODOC_MODEL_FAST        Model for the high-volume passes only (brief, per-file, reflect)
     OPENAI_API_KEY          API key for OpenAI (required when provider=openai)
     ANTHROPIC_API_KEY       API key for Anthropic (required when provider=anthropic)
     CODOC_BASE_URL          Override base URL (e.g. for local OpenAI-compatible servers)
@@ -89,40 +90,27 @@ class LLMConfig:
     timeout: float = 300.0       # seconds before a network call is abandoned
 
 
-# Each provider's model when CODOC_MODEL is unset. The ``claude`` CLI takes an
-# alias; the Anthropic API needs a model id.
+# Each provider's model when CODOC_MODEL is unset: its newest small model, for
+# every pass. A newer small model is the cheaper one: Haiku 5.5 and gpt-6-luna
+# cost $0.10 / $0.50 per million input / output tokens, against $1 / $5 for
+# Haiku 4.5 and $0.75 / $4.50 for gpt-5.4-mini (published prices, 2026-11).
+# The ``claude`` CLI takes an alias; the Anthropic API needs a model id.
 _DEFAULT_MODELS = {
-    "openai": "gpt-5.4-mini",
-    "anthropic": "claude-sonnet-4-6",
-    "claude": "sonnet",
-}
-
-# The fast tier, for the passes that run most often and return short JSON op
-# lists against explicit rules: the reflect pass, the bootstrap's brief and
-# per-file passes. The organization and translate passes stay on the standard
-# tier. ``CODOC_MODEL`` overrides both tiers; ``CODOC_MODEL_FAST`` only this one.
-_FAST_MODELS = {
-    "openai": "gpt-5.4-mini",
-    "anthropic": "claude-haiku-4-5",
+    "openai": "gpt-6-luna",
+    "anthropic": "claude-haiku-5-5",
     "claude": "haiku",
 }
 
 
 def fast_llm_config(base: LLMConfig | None = None) -> LLMConfig:
-    """The config for the fast tier: ``CODOC_MODEL_FAST``, else ``CODOC_MODEL``
-    (a model pinned for everything), else the provider's fast default."""
+    """The config for the high-volume passes (brief, per-file, reflect):
+    ``CODOC_MODEL_FAST`` when it fits the provider, else the same model as
+    every other pass."""
     cfg = base or get_llm_config()
     fast = os.environ.get("CODOC_MODEL_FAST")
-    if fast:
-        if not _model_fits_provider(cfg.provider, fast):
-            return cfg
+    if fast and _model_fits_provider(cfg.provider, fast):
         return replace(cfg, model=fast)
-    if os.environ.get("CODOC_MODEL"):
-        return cfg  # explicit global pin wins
-    fast_default = _FAST_MODELS.get(cfg.provider)
-    if fast_default is None:
-        return cfg
-    return replace(cfg, model=fast_default)
+    return cfg
 
 
 def _is_claude_family_model(model: str) -> bool:
@@ -179,7 +167,7 @@ def get_llm_config() -> LLMConfig:
     The model and the key follow the provider."""
     _fill_from_dotenv()
     provider = _resolve_provider()
-    default_model = _DEFAULT_MODELS.get(provider, "gpt-5.4-mini")
+    default_model = _DEFAULT_MODELS.get(provider, "gpt-6-luna")
     model = os.environ.get("CODOC_MODEL") or default_model
     if not _model_fits_provider(provider, model):
         # A stray cross-family CODOC_MODEL can't run on this provider; ignore it.
@@ -365,7 +353,7 @@ def _complete_ollama(prompt: str, config: LLMConfig, parts: list[str]) -> str:
 
 def _complete_anthropic(prompt: str, config: LLMConfig, parts: list[str]) -> str:
     """Complete through the Anthropic API with ``ANTHROPIC_API_KEY``. The model
-    is an API id (``claude-sonnet-4-6``), not a CLI alias.
+    is an API id (``claude-haiku-5-5``), not a CLI alias.
 
     The first two prefix parts become system blocks with a ``cache_control``
     breakpoint (the API allows four), so consecutive passes that resend the
@@ -434,6 +422,13 @@ def _complete_claude(prompt: str, config: LLMConfig, parts: list[str]) -> tuple[
     * ``--system-prompt-file`` replaces the agent prompt with
       ``_CLAUDE_MIN_SYSTEM`` and the prefix parts, and ``--disallowedTools "*"``
       drops every tool schema.
+    * ``--setting-sources project`` (the temporary directory has none),
+      ``--strict-mcp-config`` and ``--disable-slash-commands`` keep the user's
+      own setup out of the call: their CLAUDE.md, plugin hooks (whose output
+      is injected into every session), MCP servers and connectors, and skill
+      list. Without them each call carried about 23K tokens of it, which was
+      most of the input, and a plugin's instructions reached the prose.
+    * ``--no-session-persistence``: a completion is not a session to resume.
 
     Returns the model's text, the JSON envelope's ``result``, and the cost it
     reports (``total_cost_usd``), None when it reports none.
@@ -467,6 +462,10 @@ def _complete_claude(prompt: str, config: LLMConfig, parts: list[str]) -> tuple[
         "--max-turns", "1",
         "--allowedTools", "",     # pure completion: no tools, no agent loop
         "--disallowedTools", "*",  # and no tool schemas in the prompt at all
+        "--setting-sources", "project",  # not the user's settings: their hooks, plugins, CLAUDE.md
+        "--strict-mcp-config",           # no MCP servers or connectors
+        "--disable-slash-commands",      # no skill list
+        "--no-session-persistence",
     ]
     if config.model:
         cmd += ["--model", config.model]

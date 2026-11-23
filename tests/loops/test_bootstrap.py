@@ -121,3 +121,60 @@ def test_the_readme_is_found_in_any_case_and_leaves_room_for_the_package_metadat
     (tmp_path / "package.json").write_text('{"name": "ky"}')
     readme, _ = _project_prose(str(tmp_path), [])
     assert "--- readme.md ---" in readme and '{"name": "ky"}' in readme
+
+
+def test_the_file_prompts_cache_prefix_holds_no_growing_title_list():
+    """The titles landed so far change with every file, so they ride in the
+    per-call tail; the instructions and the brief stay one cacheable prefix."""
+    from codoc.llm.prompt import load_prompt, split_prompt
+    prefix, tail = split_prompt(load_prompt("bootstrap_file"))
+    assert not any("{existing_titles}" in p for p in prefix)
+    assert "{existing_titles}" in tail and "{brief}" in "".join(prefix)
+
+
+def test_the_file_calls_overlap_and_land_in_file_order(tmp_path):
+    """A slow file holds back landing, not the other calls, and the tree
+    follows file order whichever call returns first."""
+    import threading
+    import time
+    ws = Workspace(tmp_path / ".codoc")
+    rows = [row(f"m{i}.py", f"m{i}.py::f") for i in range(8)]
+    lock, live, peak = threading.Lock(), [0], [0]
+
+    def slow_file(file, chunks, edges, titles, **kw):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(0.4 if file == "m0.py" else 0.05)
+        with lock:
+            live[0] -= 1
+        return [{"id": "n1", "kind": "add_node", "title": f"Feature {file}", "description": "Does it.",
+                 "bindings": [chunks[0]["symbol"]]}]
+    start = time.monotonic()
+    bootstrap(ws, rows, Graph(), propose_file=slow_file, propose_org=fake_org,
+              propose_the_brief=lambda *a, **k: {}, concurrency=4, organize=False)
+    assert peak[0] >= 4
+    assert time.monotonic() - start < 0.4 + 0.05 * 8      # not one call after another
+    assert [title(ws.store, h.id) for h in ws.store.headings()] == [f"Feature m{i}.py" for i in range(8)]
+
+
+def test_a_theme_lists_its_features_and_sees_only_their_opening_paragraphs(tmp_path):
+    """One `features` list per theme instead of a move per feature; the org
+    pass is shown each description's opening paragraph, not all of it."""
+    ws = Workspace(tmp_path / ".codoc")
+    seen: dict[str, str] = {}
+
+    def org(features, edges, **kw):
+        seen.update({f["title"]: f["description"] for f in features})
+        ids = {f["title"]: f["id"] for f in features}
+        return [{"kind": "move_node", "feature_id": ids["Store"]},
+                {"id": "t1", "kind": "add_node", "title": "Networking", "description": "On the wire.",
+                 "features": [ids["HTTP client"], "f99"]}]
+
+    res = bootstrap(ws, ROWS, Graph(), propose_file=fake_file, propose_org=org,
+                    propose_the_brief=lambda *a, **k: {}, concurrency=1)
+    assert seen["HTTP client"] == "Sends requests."
+    roots = fold_tree(ws.store.headings())
+    assert [title(ws.store, r.id) for r in roots] == ["Store", "Networking"]
+    assert [title(ws.store, c.id) for c in roots[1].children] == ["HTTP client"]
+    assert not res.unplaced and ("move_node", "unknown feature 'f99'") in res.refused

@@ -78,7 +78,7 @@ words. Where the brief and the code disagree, the code is what is true now.
 For naming only. Do not bind to them.
 
 {existing_titles}
-<<<CACHE_BREAK>>>
+
 ## The file: `{file}`
 
 ### Chunks

@@ -83,42 +83,46 @@ def bootstrap(ws: Workspace, rows: list, graph: Graph, *, repo_name: str = "code
     titles: list[str] = [title(ws.store, h.id) for h in ws.store.headings()]
     step = max(1, len(files) // 40)
     failures: list[tuple[str, Exception | None]] = []
-    for wave_start in range(0, len(files), max(1, concurrency)):
-        wave = files[wave_start:wave_start + max(1, concurrency)]
-        snapshot = list(titles)
-        prepared = []
-        for file in wave:
-            frows = sorted(by_file[file], key=lambda r: r.symbol)
-            chunks = [{"symbol": r.symbol, "source": (r.source or "")[:SOURCE_CAP]} for r in frows]
-            edges = _file_edges(frows, graph)
-            why = commit_rationales(root_dir, [file], rescale=char_budget) if root_dir else []
-            prepared.append((file, frows, chunks, edges, why))
 
-        def call(item):
-            file, _rows, chunks, edges, why = item
-            last = None
-            for _ in (1, 2):
-                try:
-                    return propose_file(file, chunks, edges, snapshot, repo_name=repo_name, config=config,
-                                        why=why, brief=brief, doc_language=doc_language)
-                except Exception as exc:  # noqa: BLE001 (per-file tolerance)
-                    last = exc
-            failures.append((file, last))
-            return []
+    def prepare(file):
+        frows = sorted(by_file[file], key=lambda r: r.symbol)
+        chunks = [{"symbol": r.symbol, "source": (r.source or "")[:SOURCE_CAP]} for r in frows]
+        why = commit_rationales(root_dir, [file], rescale=char_budget) if root_dir else []
+        return file, frows, chunks, _file_edges(frows, graph), why
 
-        if concurrency > 1 and len(prepared) > 1:
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="codoc-bootstrap") as ex:
-                results = list(ex.map(call, prepared))
-        else:
-            results = [call(item) for item in prepared]
-        for i, ((file, frows, _c, _e, _w), ops) in enumerate(zip(prepared, results)):
-            idx = wave_start + i + 1
-            if idx == 1 or idx == len(files) or idx % step == 0:
-                say(f"  · [{idx}/{len(files)}] {file}")
+    def call(item):
+        file, _rows, chunks, edges, why = item
+        snapshot = list(titles)  # as the call starts, so a queued call sees what landed while it waited
+        last = None
+        for _ in (1, 2):
+            try:
+                return propose_file(file, chunks, edges, snapshot, repo_name=repo_name, config=config,
+                                    why=why, brief=brief, doc_language=doc_language)
+            except Exception as exc:  # noqa: BLE001 (per-file tolerance)
+                last = exc
+        failures.append((file, last))
+        return []
+
+    # The calls run `concurrency` at a time and land in file order, so the tree
+    # does not depend on which call returns first. A file is queued once it is
+    # within `ahead` files of the next one to land, so a slow file holds back
+    # landing but not the other calls.
+    from concurrent.futures import ThreadPoolExecutor
+    workers = max(1, concurrency)
+    ahead = 2 * workers
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="codoc-bootstrap") as ex:
+        sent: dict[int, tuple] = {}
+        for i, file in enumerate(files):
+            for j in range(len(sent) + i, min(len(files), i + ahead)):
+                item = prepare(files[j])
+                sent[j] = (item, ex.submit(call, item))
+            item, fut = sent.pop(i)
+            ops = fut.result()
+            if i == 0 or i + 1 == len(files) or (i + 1) % step == 0:
+                say(f"  · [{i + 1}/{len(files)}] {file}")
             res.calls += 1
-            ops = _ensure_file_coverage(ops, frows, file)
-            titles.extend(_land_file(ws, res, ops, frows, batch))
+            ops = _ensure_file_coverage(ops, item[1], file)
+            titles.extend(_land_file(ws, res, ops, item[1], batch))
     if failures and len(failures) == len(files):
         raise RuntimeError(f"every bootstrap call failed ({len(files)}/{len(files)}); last error: {failures[-1][1]}")
     if failures:
@@ -129,8 +133,10 @@ def bootstrap(ws: Workspace, rows: list, graph: Graph, *, repo_name: str = "code
     top = [h for h in ws.store.headings() if h.level == 1]
     if organize and 1 < len(top) <= ORG_FEATURE_CAP:
         alias = aliases(ws.store)
-        feats = [{"id": alias[h.id], "title": title(ws.store, h.id), "description": description(ws.store, h.id)}
-                 for h in top]
+        # The opening paragraph names what a feature is for, which is what
+        # grouping needs; the whole descriptions were most of the call's input.
+        feats = [{"id": alias[h.id], "title": title(ws.store, h.id),
+                  "description": description(ws.store, h.id).split("\n\n", 1)[0]} for h in top]
         exported = {b.symbol for b in ws.store.bindings.values() if b.file.endswith("__init__.py")}
         try:
             ops = propose_org(feats, _feature_coupling(ws.store, graph, alias), repo_name=repo_name, config=config,
@@ -177,7 +183,8 @@ def _land_org(ws: Workspace, res: BootstrapResult, ops: list[dict], batch: str, 
     """The top level in the order the reply gives it. ``ids`` maps the aliases
     the reply names features by to their ids. Returns the features it moved.
 
-    - An ``add_node`` puts a theme at the end of the document.
+    - An ``add_node`` puts a theme at the end of the document, and the
+      features its ``features`` lists under it, in that order.
     - A ``move_node`` puts a feature under its theme or, with no ``parent_id``,
       at the end. A move to a theme the reply adds later waits for it.
     - A theme titled like an existing feature is refused (``bootstrap_org.txt``
@@ -194,7 +201,13 @@ def _land_org(ws: Workspace, res: BootstrapResult, ops: list[dict], batch: str, 
     themes = {o.get("id") for o in ops if o.get("kind") == "add_node" and o.get("id")}
     added: set[str] = set()
     waiting: dict[str, list[dict]] = {}
-    for o in ops:
+    def expanded():
+        for o in ops:
+            yield o
+            if o.get("kind") == "add_node" and o.get("id") and isinstance(o.get("features"), list):
+                yield from ({"kind": "move_node", "feature_id": f, "parent_id": o["id"]} for f in o["features"])
+
+    for o in expanded():
         if o.get("kind") == "add_node":
             if norm_key(o.get("title")) in taken:
                 res.refused.append(("add_node", "a theme titled like a feature"))
