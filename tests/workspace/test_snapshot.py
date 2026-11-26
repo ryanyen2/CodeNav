@@ -240,9 +240,12 @@ def test_a_phantom_with_delete_code_can_still_settle_after_a_fold(tmp_path):
 def test_the_directive_of_a_queued_feature_is_the_same_across_a_fold(tmp_path):
     """A queued feature's directive (Focus from the person's bold, `removed:`
     from the person's deletion) is a function of state, so it is the same after
-    the fold archives the ops that wrote those lines."""
+    the fold archives the ops that wrote those lines. "once" is handed off
+    before it is deleted: deleting words nobody had asked for yet asks for
+    nothing (`derive._takes_back`)."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
+    ws.submit([{"kind": K.FEATURE_HANDOFF, "target": {"fid": "h1"}, "payload": {}}], actor=H)
     r = refs(ws, "p1")
     mark(ws, "p1", BOLD, r[0], r[6])                                              # Focus: "Retries"
     ws.submit([{"kind": K.TEXT_DELETE, "target": {"bid": "p1", "path": "text"},
@@ -520,10 +523,12 @@ def test_a_hand_off_given_after_a_fold_still_carries_what_the_person_changed(tmp
     """The directive says what the person changed since the last realization.
     A segment carries the op and actor that killed it, and a mark its placer
     and clock, so a hand-off given after a fold still renders the `removed:`
-    and Focus lines, although the fold took the ops that wrote them."""
+    and Focus lines, although the fold took the ops that wrote them. "once"
+    was handed off before the person deleted it, so its deletion is a request."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed(ws)
+    ws.submit([{"kind": K.FEATURE_HANDOFF, "target": {"fid": "h1"}, "payload": {}}], actor=H)
     r = refs(ws, "p1")
     ws.submit([{"kind": K.TEXT_DELETE, "target": {"bid": "p1", "path": "text"},
                 "payload": {"from": list(r[8]), "to": list(r[11])}},

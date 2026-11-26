@@ -19,7 +19,12 @@ import type { HostToPage, PageToHost } from '../wire';
     const w = window as unknown as { acquireVsCodeApi?: () => { postMessage(m: PageToHost): void; getState(): unknown; setState(s: unknown): void } };
     if (typeof w.acquireVsCodeApi === 'function') return;   // inside VS Code: the real one exists
 
-    const deliver = (m: HostToPage) => window.postMessage(m, window.location.origin);
+    // The stream opens before the page bundle has loaded, and an event that
+    // arrives meanwhile would reach no listener: the first projection with it,
+    // leaving the page blank until the next publish. So messages wait for the
+    // page's `ready`.
+    let held: HostToPage[] | null = [];
+    const deliver = (m: HostToPage) => (held ? held.push(m) : window.postMessage(m, window.location.origin));
     const SIGNED_OUT: HostToPage = { kind: 'notice', text: 'your session ended; sign in again to send these edits' };
     let signedOut = false;
 
@@ -32,6 +37,11 @@ import type { HostToPage, PageToHost } from '../wire';
             try { sessionStorage.setItem('codoc-page', JSON.stringify(s)); } catch { /* storage off: a reload forgets */ }
         },
         postMessage(m) {
+            if (m.kind === 'ready' && held) {
+                const waiting = held;
+                held = null;
+                for (const x of waiting) deliver(x);
+            }
             void fetch('/api/message', {
                 method: 'POST', credentials: 'same-origin',
                 headers: { 'content-type': 'application/json', 'x-codoc-csrf': '1' },

@@ -35,6 +35,11 @@ export class CodocEditorProvider implements vscode.CustomTextEditorProvider {
                 private readonly realize: (root: string) => void,
                 private readonly setLanguage: (root: string, tag: string) => Promise<void>) {}
 
+    /** Send a message to the codoc editor the person is looking at. */
+    static toActive(m: HostToPage): void {
+        for (const p of CodocEditorProvider.panels.values()) if (p.active) void p.webview.postMessage(m);
+    }
+
     static find(replace = false): void {
         for (const p of CodocEditorProvider.panels.values()) void p.webview.postMessage({ kind: 'find', replace } satisfies HostToPage);
     }

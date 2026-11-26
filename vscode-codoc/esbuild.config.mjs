@@ -13,7 +13,7 @@ const bundles = [
     // The editor page. Its `import './app.css'` is emitted beside it as
     // dist/webview/app.css. The webview loads both, and so does the hub.
     { entryPoints: [join(here, 'src', 'web', 'editor', 'app.ts')], outfile: join(here, 'dist', 'webview', 'app.js'),
-      format: 'iife', platform: 'browser' },
+      format: 'iife', platform: 'browser', loader: { '.woff2': 'file' }, assetNames: 'fonts/[name]' },
     // The page's host connection on the hub, which the hub loads before app.js.
     { entryPoints: [join(here, 'src', 'web', 'hub.ts')], outfile: join(here, 'dist', 'webview', 'hub.js'),
       format: 'iife', platform: 'browser' },

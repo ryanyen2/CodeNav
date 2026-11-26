@@ -840,7 +840,7 @@ store as the folded ops left it:
 | `bind.attach` | binding | the hashes | `import` |
 | `plan.open` | plan | `kind`, `target`, `note`, `ops`, `opened_by`, `build` | the plan's actor |
 | `plan.accept` or `plan.reject` | plan | `verdict`, the op it folded; it sets the plan's status and verdict and does nothing else | the actor who decided |
-| `feature.handoff` | block with a `handoff` or `realized` frontier | `covers` and `realized`, the two frontiers; `asked`, `delete_code` of the latest hand-off | that hand-off's actor; `import` when `covers` is empty |
+| `feature.handoff` | block with a `handoff` or `realized` frontier | `covers` and `realized`, the two frontiers; `handoff_covers`, what each hand-off in force covered; `asked`, `delete_code` of the latest hand-off | that hand-off's actor; `import` when `covers` is empty |
 
 The fold's `feature.handoff` is the one place a watermark's frontiers are restored. It
 carries `realized`, a field only a snapshot writes, and with it the op sets `handoff` to

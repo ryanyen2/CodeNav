@@ -94,6 +94,12 @@ class Seg:
     # With the minter's actor above, it lets a snapshot drop the ops.
     dead_actor: str = ""
     dead_at: str = ""              # and when, for the same reason
+    # The op that killed these characters again AS `dead` (the undo of a
+    # restore, a redo), and when: `dead` keeps the delete's identity so its own
+    # undo finds them, and this says the removal happened again later, which
+    # is what decides whether a hand-off came before it (`derive._takes_back`).
+    redead: OpId | None = None
+    redead_at: str = ""
 
     @property
     def len(self) -> int:
@@ -124,12 +130,14 @@ class Seg:
             d["dead_at"] = self.dead_at
         if self.dead:
             d["dead"] = self.dead
+        if self.redead:
+            d["redead"], d["redead_at"] = self.redead, self.redead_at
         return d
 
     @classmethod
     def from_json(cls, d: dict) -> "Seg":
         return cls(d["op"], d["k0"], d["chars"], d["actor"], d["at"], d.get("plan"), d.get("dead"),
-                   d.get("dead_actor", ""), d.get("dead_at", ""))
+                   d.get("dead_actor", ""), d.get("dead_at", ""), d.get("redead"), d.get("redead_at", ""))
 
 
 @dataclass
@@ -287,7 +295,7 @@ class Text:
         for s in self.segs:
             if out:
                 p = out[-1]
-                if (p.op == s.op and p.k0 + len(p.chars) == s.k0 and p.dead == s.dead
+                if (p.op == s.op and p.k0 + len(p.chars) == s.k0 and p.dead == s.dead and p.redead == s.redead
                         and p.plan == s.plan and p.actor == s.actor and p.at == s.at):
                     out[-1] = replace(p, chars=p.chars + s.chars)
                     continue
@@ -399,15 +407,18 @@ class Text:
                 hit.append(((s.op, min(lo for lo, _ in ov)), (s.op, max(hi for _, hi in ov))))
         return (hit[0][0], hit[-1][1]) if hit else None
 
-    def kill(self, segments: list[Segment], *, by: OpId, by_actor: str = "", by_at: str = "") -> list[Segment]:
+    def kill(self, segments: list[Segment], *, by: OpId, by_actor: str = "", by_at: str = "",
+             again: tuple[OpId, str] | None = None) -> list[Segment]:
         """Kill exactly the named characters that are live here; nothing that
-        sits between them. Returns what it actually killed."""
+        sits between them. Returns what it actually killed. ``again`` is the op
+        (and clock) killing them as ``by`` did, when that is another op."""
         killed: list[Segment] = []
         for op, k0, ln in segments:
             for i in self._isolate_identity(op, k0, ln):
                 s = self.segs[i]
                 if s.live:
-                    self.segs[i] = replace(s, dead=by, dead_actor=by_actor, dead_at=by_at)
+                    self.segs[i] = replace(s, dead=by, dead_actor=by_actor, dead_at=by_at,
+                                           redead=again[0] if again else None, redead_at=again[1] if again else "")
                     killed.append((s.op, s.k0, len(s.chars)))
         self._coalesce()
         return killed
@@ -421,7 +432,7 @@ class Text:
             for i in self._isolate_identity(op, k0, ln):
                 s = self.segs[i]
                 if not s.live and (by is None or s.dead == by):
-                    self.segs[i] = replace(s, dead=None, dead_actor="", dead_at="")
+                    self.segs[i] = replace(s, dead=None, dead_actor="", dead_at="", redead=None, redead_at="")
                     revived.append((s.op, s.k0, len(s.chars)))
         self._coalesce()
         return revived

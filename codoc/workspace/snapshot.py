@@ -180,6 +180,10 @@ def snapshot_ops(store: Store, session: str, clock: Clock) -> list[dict]:
         # after that one, which must not include the attaches above.
         asked = store.by_id.get(w.handoffs[-1]) if w.handoff and w.handoffs else None
         payload = {"covers": w.handoff, "realized": w.realized}
+        if w.handoff_covers:
+            # What each hand-off covered: what a person's own deletion took
+            # back and what it asked for turns on it (`derive._takes_back`).
+            payload["handoff_covers"] = {k: dict(v) for k, v in w.handoff_covers.items()}
         for k in ("asked", "delete_code"):
             if asked is not None and asked.payload.get(k):
                 payload[k] = asked.payload[k]

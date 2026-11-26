@@ -38,7 +38,7 @@ import { newBid, newCid } from '../calc/ids';
 import { isOneLine, isProvisional, kindOf, pathOf, textField, type Ack, type CharRef, type Projection, type Submission } from '../calc/projection';
 import { scalarOffset } from '../calc/recorder';
 import { adopter, type Adopt } from './adoption';
-import { RECORDED, deleteSelection, heads, selectedBlocks, type Env } from './commands';
+import { RECORDED, REPLACED, deleteSelection, heads, selectedBlocks, type Env } from './commands';
 import { Paints, REPAINT, listNumbers, type Shown } from './decorations';
 import { dragPlugin } from './drag';
 import { FindWidget, findPlugin } from './find';
@@ -48,6 +48,7 @@ import { LinkInput, Menus } from './menus';
 import { Outbox } from './outbox';
 import { clipboardPieces, pasteBlocks } from './paste';
 import { cardView, type CardFields } from './card';
+import { tableEditing, tableView } from './table';
 import { cardFence, codocSchema } from './schema';
 
 export interface EditorHost {
@@ -55,6 +56,8 @@ export interface EditorHost {
     submit(subs: Submission[]): void;
     /** The caret moved into this feature. */
     onFeature?(fid: string | null): void;
+    /** The caret moved into an open plan's words: the plan's id. */
+    onPlan?(pid: string | null): void;
     /** Open the code a citation names. */
     openCite?(symbol: string): void;
     /** A gesture was not performed (`bid` is empty and `conflict` says why), or
@@ -63,6 +66,11 @@ export interface EditorHost {
     /** The viewer's actor as the projection's runs name it (`status.actor`). Call
      *  `repaint` when it changes. */
     actor?(): string;
+    /** Whether the viewer's typing is a request of theirs (false for a
+     *  suggester, whose words become a plan). */
+    decides?(): boolean;
+    /** Escape in the document that no menu of the editor's took. */
+    onEscape?(): void;
     /** The page's document changed: a keystroke, a gesture or an adoption.
      *  `outline` reads the features as they are now. */
     onChange?(): void;
@@ -74,6 +82,8 @@ export interface OutlineRow {
     title: string;
     /** Its depth in the tree: how many headings it is under. */
     depth: number;
+    /** The heading it is under, or null at the top. */
+    parent: string | null;
     /** The page holds words of the viewer's in its body that no adopted projection shows yet. */
     writing: boolean;
 }
@@ -100,7 +110,21 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
     const schema = codocSchema();
     const { doc, shadows } = docFrom(schema, proj);
     const viewer = () => host.actor?.() ?? '';
-    const shown: Shown = { projection: proj, history: false, viewer };
+    const shown: Shown = {
+        projection: proj, history: false, viewer,
+        // Typing is ink unless the viewer suggests, or the block is in a
+        // group's own words (a heading with child headings and no code).
+        inks: (bid, doc) => {
+            if (host.decides && !host.decides()) return false;
+            const hs = heads(doc);
+            let at = -1;
+            doc.forEach((n, _p, i) => { if (n.attrs.bid === bid) at = i; });
+            const h = [...hs].reverse().find(x => x.index <= at);
+            if (!h) return true;
+            const fid = doc.child(h.index).attrs.bid as string;
+            return !(hs.some(x => x.parent === h.index) && !(shown.projection.bindings.by_feature[fid]?.length));
+        },
+    };
     const cards: CardFields = new Map();
     const env: Env = {
         shadows, nextBid: newBid, nextCid: newCid, refuse: why => host.onConflict?.('', why), projection: () => shown.projection, cards,
@@ -123,7 +147,14 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
         doc,
         plugins: [
             new Plugin({ props: {
-                handleKeyDown: (_v, ev) => { settle(); return menus?.handleKeyDown(ev) ?? false; },
+                handleKeyDown: (_v, ev) => {
+                    settle();
+                    if (menus?.handleKeyDown(ev)) return true;
+                    // ProseMirror marks every Escape handled, so the page cannot
+                    // tell one a menu took from one nothing did: it is told here.
+                    if (ev.key === 'Escape') host.onEscape?.();
+                    return false;
+                },
                 handleDOMEvents: { compositionend: () => { window.setTimeout(settle, 50); return false; } },
             } }),
             structureGuard(),
@@ -132,6 +163,7 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
             paints.plugin,
             listNumbers(),
             findPlugin(),
+            tableEditing(),
             dragPlugin(env),
         ],
     });
@@ -145,7 +177,12 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
 
     const view = new EditorView(container, {
         state,
-        nodeViews: { kindBlock: (node, v) => cardView(node, v, cards, newCid) },
+        nodeViews: {
+            kindBlock: (node, v) => cardView(node, v, cards, newCid),
+            // A table is read as a table and edited as its lines; any other
+            // source block is drawn by its schema (returning nothing).
+            source: (node, v, getPos, decos) => (node.attrs.kind === 'table' ? tableView(node, v, getPos, decos) : (null as unknown as ReturnType<typeof tableView>)),
+        },
         dispatchTransaction(tr) {
             if (replacesAcross(view.state, tr)) {
                 settle();
@@ -165,8 +202,15 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
             const { state: next, transactions } = view.state.applyTransaction(tr);
             for (const applied of transactions) outbox.record(applied, view.composing);
             view.updateState(next);
+            // The paints were drawn before the outbox recorded a split, a
+            // merge or a new block into the shadows; draw again from them.
+            // An adoption that rebuilt the page set the shadows before it dispatched.
+            if (next.doc !== was && !tr.getMeta(REPLACED) && !sameStructure(was, next.doc)) { paints.mark(); view.dispatch(view.state.tr.setMeta(REPAINT, true)); }
             settle();
             if (tr.selectionSet || tr.docChanged) { host.onFeature?.(featureAt(next.selection.from)); menus?.update(); }
+            // Only the person moving the caret changes the plan under review:
+            // an adoption puts the caret back and must not close the review.
+            if (tr.selectionSet && !tr.docChanged && host.onPlan) host.onPlan(planAt(next.selection.from));
             if (next.doc !== was) host.onChange?.();
         },
         // A copied card is its `codoc:` fence in the plain text, like the export writes it.
@@ -189,9 +233,11 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
             if (g) view.dispatch(g.tr);
             return true;
         },
+        // ⌘-click (Ctrl-click) on a citation opens the code, as go-to-definition
+        // does; a plain click puts the caret in the words like anywhere else.
         handleClickOn(_v, _pos, node, _np, event) {
             const cite = (event.target as HTMLElement | null)?.closest?.('[data-cite]') as HTMLElement | null;
-            if (cite && host.openCite) {
+            if (cite && host.openCite && (event.metaKey || event.ctrlKey)) {
                 const m = node.marks.find(x => x.type.name === 'cite') ?? null;
                 if (m) { host.openCite(m.attrs.symbol); return true; }
             }
@@ -204,6 +250,20 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
     const finder = new FindWidget(view, container);
     const adopt = adopter(view, shadows, outbox, paints, shown);
     const repaint = () => { paints.mark(); view.dispatch(view.state.tr.setMeta(REPAINT, true)); };
+
+    /** The open plan whose words are at a position, read off the paint drawn
+     *  there: the words after the caret, else the words before it, so a caret
+     *  at either edge of a plan's words (a click just past them) still finds it. */
+    function planAt(pos: number): string | null {
+        for (const side of [1, -1]) {
+            try {
+                const { node } = view.domAtPos(pos, side);
+                const e = (node.nodeType === 3 ? node.parentElement : node as HTMLElement)?.closest?.('[data-plan]') as HTMLElement | null;
+                if (e?.dataset.plan) return e.dataset.plan;
+            } catch { /* a position the view has not drawn */ }
+        }
+        return null;
+    }
 
     /** The feature a position is in: the nearest heading at or above it. */
     function featureAt(pos: number): string | null {
@@ -250,12 +310,14 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
             const doc = view.state.doc;
             const rows: OutlineRow[] = heads(doc).map(h => {
                 const n = doc.child(h.index);
-                return { fid: n.attrs.bid as string, title: n.textContent.trim() || 'Untitled', depth: h.depth, writing: false };
+                return { fid: n.attrs.bid as string, title: n.textContent.trim() || 'Untitled', depth: h.depth,
+                         parent: h.parent < 0 ? null : doc.child(h.parent).attrs.bid as string, writing: false };
             });
             const writing = outbox.writing(shown.projection.frontier);
             if (writing.size) {
                 let r = -1;
-                doc.forEach(n => { if (n.type.name === 'heading') r++; if (r >= 0 && writing.has(n.attrs.bid)) rows[r].writing = true; });
+                // A group's own words are not a request, so its row does not read edited.
+                doc.forEach(n => { if (n.type.name === 'heading') r++; if (r >= 0 && writing.has(n.attrs.bid) && shown.inks!(n.attrs.bid as string, doc)) rows[r].writing = true; });
             }
             return rows;
         },

@@ -237,7 +237,8 @@ def _h_text_delete(store: Store, op: Op, touched: set[str]):
             if op.payload.get("by") else (op.id, op.actor, op.at)
         killed: list[list] = []
         for block, p in work:
-            killed.extend([list(k) for k in block.text(p).kill(segs, by=killer[0], by_actor=killer[1], by_at=killer[2])])
+            again = (op.id, op.at) if killer[0] != op.id else None
+            killed.extend([list(k) for k in block.text(p).kill(segs, by=killer[0], by_actor=killer[1], by_at=killer[2], again=again)])
             touched.add(block.id)
         bid, path = work[0][0].id, work[0][1]
         canonical = {"segments": killed, "bid": bid, "path": path}
@@ -937,6 +938,7 @@ def _h_feature_handoff(store: Store, op: Op, touched: set[str]):
         w.handoff = restore
         if undoes in w.handoffs:
             w.handoffs.remove(undoes)
+        w.handoff_covers.pop(undoes, None)
         return {"restore": restore, "undoes": undoes, "prev": prev}, \
             [body(K.FEATURE_HANDOFF, {"fid": fid}, {"covers": prev, **redo})]
     if store.is_group(fid):
@@ -948,6 +950,7 @@ def _h_feature_handoff(store: Store, op: Op, touched: set[str]):
     covers = _frontier(op.payload.get("covers") or store.frontier)
     w.handoff = frontier_union(w.handoff, covers)
     w.handoffs.append(op.id)
+    w.handoff_covers[op.id] = covers
     canonical = {"covers": covers, "asked": op.payload.get("asked", ""),
                  "delete_code": bool(op.payload.get("delete_code", False))}
     return canonical, [body(K.FEATURE_HANDOFF, {"fid": fid}, {"restore": prev, "undoes": op.id})]
@@ -964,6 +967,12 @@ def _restore_watermark(store: Store, op: Op, touched: set[str]):
     covers, realized = _frontier(op.payload.get("covers") or {}), _frontier(op.payload["realized"])
     w = store.watermarks(fid)
     w.handoff, w.realized = covers, realized
+    # A snapshot written before `handoff_covers` existed has only the union:
+    # read it as one hand-off covering all of it, so a deletion of those words
+    # made after the fold is still a removal.
+    given = op.payload.get("handoff_covers")
+    w.handoff_covers = {str(k): _frontier(v) for k, v in given.items()} if isinstance(given, dict) \
+        else ({op.id: covers} if covers else {})
     if covers:
         w.handoffs.append(op.id)
     touched.add(fid)

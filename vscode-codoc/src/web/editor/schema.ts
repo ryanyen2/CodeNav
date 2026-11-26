@@ -211,7 +211,7 @@ const Cite = Mark.create({
     },
     parseHTML() { return [{ tag: 'span[data-cite]' }]; },
     renderHTML({ mark, HTMLAttributes }) {
-        return ['span', mergeAttributes(HTMLAttributes, { 'data-cite': '', class: 'codoc-cite', title: `codoc:${mark.attrs.symbol}` }), 0];
+        return ['span', mergeAttributes(HTMLAttributes, { 'data-cite': '', class: 'codoc-cite', 'data-tip': `${String(mark.attrs.symbol).replace('::', ' · ')} · ${/Mac/.test(globalThis.navigator?.platform ?? '') ? '⌘' : 'Ctrl'}-click to open` }), 0];
     },
 });
 
@@ -222,7 +222,7 @@ const Comment = Mark.create({
         return { block: { default: '' } };
     },
     parseHTML() { return [{ tag: 'span[data-comment]' }]; },
-    renderHTML({ HTMLAttributes }) { return ['span', mergeAttributes(HTMLAttributes, { 'data-comment': '', class: 'codoc-comment' }), 0]; },
+    renderHTML({ mark, HTMLAttributes }) { return ['span', mergeAttributes(HTMLAttributes, { 'data-comment': mark.attrs.block, class: 'codoc-comment' }), 0]; },
 });
 
 export function codocSchema() {

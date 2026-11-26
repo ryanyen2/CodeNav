@@ -84,7 +84,7 @@ export class FindWidget {
             if (ev.key === 'Escape') { ev.preventDefault(); this.close(); }
             else if (ev.key === 'Enter') { ev.preventDefault(); ev.target === this.repl ? this.replace(false) : this.step(ev.shiftKey ? -1 : 1); }
         });
-        parent.append(this.el);
+        parent.prepend(this.el);
     }
 
     open(replace: boolean): void {

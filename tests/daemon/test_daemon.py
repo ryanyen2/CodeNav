@@ -410,9 +410,9 @@ def test_a_warm_publisher_writes_what_a_cold_one_would(tmp_path):
 
 
 def test_derive_builds_the_projection_the_publisher_writes(tmp_path):
-    """One shape for every caller. `claims` carries only what the editor cannot
-    read off a block's runs and `suggest_del`: the code channel and an open
-    plan's mark toggles."""
+    """One shape for every caller. `claims` carries what the editor cannot read
+    off a block's runs: who removed which words, the code channel and an open
+    plan's mark toggles, beside the ink and plan words it draws."""
     from codoc.calculus.derive import projection
     from codoc.daemon.publish import publish
 
@@ -421,6 +421,9 @@ def test_derive_builds_the_projection_the_publisher_writes(tmp_path):
     end = lambda: list(ws.store.blocks["p1"].text().last_live_ref())   # noqa: E731
     ws.submit([{"kind": K.TEXT_INSERT, "target": {"bid": "p1", "path": "text"},
                 "payload": {"after": end(), "text": " Typed."}}], actor="human:local")
+    first = list(ws.store.blocks["p1"].text().ref_at(0))
+    ws.submit([{"kind": K.TEXT_DELETE, "target": {"bid": "p1", "path": "text"},
+                "payload": {"from": first, "to": first}}], actor="human:local")
     ws.submit([{"kind": K.TEXT_INSERT, "target": {"bid": "p1", "path": "text"},
                 "payload": {"after": end(), "text": " Loop."}}], actor="loop")
     pid = ws.open_plan(actor="loop", kind="edit", target="p1")
@@ -434,8 +437,8 @@ def test_derive_builds_the_projection_the_publisher_writes(tmp_path):
     assert published == json.loads(json.dumps(projection(ws.store)))
     assert published["bindings"] == {"by_feature": {"h1": ["c.py::send"]}}
     assert [(c["channel"], c["stage"], c["text"]) for c in published["claims"]["h1"]] == [
-        ("human", "unsent", " Typed."), ("plan", "open", " Maybe."), ("plan", "marked", "bold:Retries"),
-        ("code", "added", " Loop.")]
+        ("human", "unsent", " Typed."), ("human", "unsent", "R"), ("plan", "open", " Maybe."),
+        ("plan", "marked", "bold:etries "), ("code", "added", " Loop.")]
 
 
 def test_the_daemon_wakes_for_the_files_the_index_reads(tmp_path):

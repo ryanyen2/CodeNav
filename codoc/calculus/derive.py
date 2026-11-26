@@ -561,7 +561,8 @@ def removals(store: Store, fid: str) -> list[Claim]:
             for sg in b.text(f).segs:
                 if sg.live:
                     i += len(sg.chars)
-                elif is_human(sg.dead_actor) and (st := stage(sg.dead)) and not _takes_back(sg, sg.dead_actor, w):
+                elif is_human(sg.dead_actor) and (st := stage(sg.redead or sg.dead)) \
+                        and not _takes_back(sg, sg.dead_actor, sg.redead or sg.dead, w):
                     verdicts = verdicts if verdicts is not None else _verdict_ops(store)
                     if not _answered(store, verdicts, sg):
                         out.append(Claim(b.id, f, i, i, "human", st, sg.dead_actor, sg.chars))
@@ -572,12 +573,21 @@ def removals(store: Store, fid: str) -> list[Claim]:
     return out
 
 
-def _takes_back(sg: Seg, killer: str, w) -> bool:
-    """Whether ``killer`` removing these characters takes back their own
-    unsent ink: they typed them on the trunk (no plan tag) and no hand-off has
-    covered the op that minted them. That is the edit getting smaller, not a
-    removal. A word handed off and then deleted, or someone else's, is one."""
-    return sg.actor == killer and not sg.plan and not in_frontier(sg.op, w.handoff)
+def _takes_back(sg: Seg, killer: str, kill: str | None, w) -> bool:
+    """Whether ``killer`` removing these characters (with op ``kill``) takes
+    back their own unsent ink: they typed them on the trunk (no plan tag) and
+    no hand-off covered the typing but not the removal. That is the edit
+    getting smaller, not a removal: a typo fixed before the hand-off that later
+    covers both stays fixed, and asks for nothing. Words a hand-off asked for
+    and then deleted are a removal, and so are someone else's. Read from what
+    each hand-off covered (``Watermarks.handoff_covers``), which a fold keeps;
+    causal, so a hand-off from another checkout that never saw the typing
+    asks for nothing."""
+    if sg.actor != killer or sg.plan:
+        return False
+    if not in_frontier(sg.op, w.handoff):
+        return True
+    return not any(in_frontier(sg.op, c) and not (kill and in_frontier(kill, c)) for c in w.handoff_covers.values())
 
 
 def _verdict_ops(store: Store) -> dict:
@@ -611,7 +621,7 @@ def removed_blocks(store: Store, fid: str) -> list[Block]:
     for b in store.removed_body(fid):
         if not (b.layout.flow and is_human(b.dead_actor)):
             continue
-        if any(s.live and s.plan not in store.open_plans and not _takes_back(s, b.dead_actor, w)
+        if any(s.live and s.plan not in store.open_plans and not _takes_back(s, b.dead_actor, b.dead, w)
                for f in b.layout.text for s in b.text(f).segs):
             out.append(b)
     return out
@@ -690,7 +700,7 @@ def touched_at(store: Store, fid: str, *, human_only: bool = False) -> str:
                 if not human_only or is_human(sg.actor):
                     newest = max(newest, sg.at)
                 if sg.dead and (not human_only or is_human(sg.dead_actor)):
-                    newest = max(newest, sg.dead_at)
+                    newest = max(newest, sg.dead_at, sg.redead_at)
             for m in t.marks:
                 if not human_only or is_human(m.actor):
                     newest = max(newest, m.at)
@@ -799,9 +809,11 @@ def block_entry(store: Store, b: Block) -> dict:
 
 
 def feature_claims(store: Store, fid: str) -> list[dict]:
-    """Everything the editor draws on a feature's prose: the person's ink, the
-    open plans' words, cuts and mark toggles, and the code's ground."""
-    return [c.__dict__ for c in ink(store, fid) + plan_claims(store, fid) + ground(store, fid)]
+    """Everything the editor draws on a feature's prose: what people wrote and
+    removed (ink and removals, each with its actor), the open plans' words,
+    cuts and mark toggles, and the code's ground. A removal is zero-width at
+    its place and carries the words; a removed block's has path ``""``."""
+    return [c.__dict__ for c in ink(store, fid) + removals(store, fid) + plan_claims(store, fid) + ground(store, fid)]
 
 
 def projection(store: Store, realizing: set[str] = frozenset(), phases: dict[str, str] | None = None,

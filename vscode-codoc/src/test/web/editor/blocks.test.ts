@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ProjectedBlock, Projection } from '../../../web/calc/projection';
 import { bodies, block, ids, key, kindBlock, kinds, mount, para, pasteText, posIn, select, shadowFaults, shape, texts, typeRule, typeText,
-         unmountAll, type Mounted } from './harness';
+         unmountAll, proj, type Mounted } from './harness';
 
 const ctrl = { ctrlKey: true };
 /** The bid of the n-th block on the page. */
@@ -737,5 +737,179 @@ describe('the harness', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+});
+
+// A table reads as a table until the caret enters it; its lines stay what is edited.
+describe('a table block', () => {
+    it('parses a Markdown table with each cell at its place in the lines, and refuses lines that are not one', async () => {
+        const { parseTable } = await import('../../../web/editor/table');
+        const src = '| a | `b` |\n|---|---|\n| one | two \\| three |';
+        const t = parseTable(src)!;
+        expect(t.head.map(c => c.text)).toEqual(['a', '`b`']);
+        expect(t.rows[0].map(c => [c.text, src.slice(c.at, c.at + 3)])).toEqual([['one', 'one'], ['two | three', 'two']]);
+        expect(parseTable('| a | b |')).toBeNull();
+        expect(parseTable('| a | b |\n| c | d |')).toBeNull();
+        expect(parseTable('|x| is the absolute value')).toBeNull();
+    });
+
+    it('draws the table while the caret is elsewhere and shows its lines when the caret enters it', () => {
+        const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'before'), block('t', 'table', '| a | b |\n|---|---|\n| 1 | 2 |', 0)]);
+        const dom = m.container.querySelector('[data-bid="t"]') as HTMLElement;
+        expect(Array.from(dom.querySelectorAll('.codoc-table td')).map(e => e.textContent)).toEqual(['1', '2']);
+        expect(dom.classList.contains('is-editing')).toBe(false);
+        select(m.view, posIn(m.view, 't', 3));
+        expect(dom.classList.contains('is-editing')).toBe(true);
+        select(m.view, posIn(m.view, 'p', 1));
+        expect(dom.classList.contains('is-editing')).toBe(false);
+        expect(shadowFaults(m)).toEqual([]);
+    });
+});
+
+describe("a drawn table and a teammate's changes", () => {
+    it('stays drawn, paints the changed words in their cell, and puts a removal in the cell after its place', () => {
+        // '| a | b |\n|---|---|\n| one | two |': `one` is 22–25, `two` 28–31.
+        const src = '| a | b |\n|---|---|\n| one | two |';
+        const typed = { bid: 't', path: 'source', start: 29, end: 31, channel: 'human' as const, stage: 'unsent' as const, actor: 'human:gh:maya', text: 'wo' };
+        const cut = { bid: 't', path: 'source', start: 22, end: 22, channel: 'human' as const, stage: 'unsent' as const, actor: 'human:gh:maya', text: 'zero ' };
+        const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'before'), block('t', 'table', src, 0)], { claims: { h: [typed, cut] } });
+        const dom = m.container.querySelector('[data-bid="t"]') as HTMLElement;
+        const drawn = dom.querySelector('.codoc-table') as HTMLElement;
+        const [one, two] = Array.from(drawn.querySelectorAll('td')) as HTMLElement[];
+        expect([one.textContent, two.textContent]).toEqual(['zero one', 'two']);   // a removal's words sit hidden in its mark
+        expect(Array.from(two.querySelectorAll('.codoc-peer-unsent')).map(e => e.textContent)).toEqual(['wo']);
+        expect((two.querySelector('.codoc-peer-unsent') as HTMLElement).dataset.tip).toContain('maya');
+        const mark = one.firstElementChild as HTMLElement;
+        expect(mark.className).toBe('codoc-paint codoc-cut-peer');
+        expect(mark.querySelector('del.codoc-gone')?.textContent).toBe('zero ');
+        expect(dom.classList.contains('has-paints')).toBe(false);
+        expect(dom.classList.contains('is-raw')).toBe(false);
+        expect(shadowFaults(m)).toEqual([]);
+    });
+
+    it('keeps code, bold and an escaped pipe in a cell, painted or not', async () => {
+        const src = '| a |\n|---|\n| `x \\| y` and **b** |';
+        const at = src.indexOf('and');
+        const typed = { bid: 't', path: 'source', start: at, end: src.indexOf('b**') + 1, channel: 'human' as const, stage: 'unsent' as const, actor: 'human:gh:maya', text: 'and **b' };
+        const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'before'), block('t', 'table', src, 0)], { claims: { h: [typed] } });
+        const td = m.container.querySelector('[data-bid="t"] .codoc-table td') as HTMLElement;
+        expect(td.textContent).toBe('x | y and b');
+        expect(td.querySelector('code')?.textContent).toBe('x | y');
+        expect(td.querySelector('strong')?.textContent).toBe('b');
+        expect(Array.from(td.querySelectorAll('.codoc-peer-unsent')).map(e => e.textContent).join('')).toBe('and b');
+    });
+});
+
+describe('a drawn table and its paints over time', () => {
+    const maya = (start: number, end: number, text: string) =>
+        ({ bid: 't', path: 'source', start, end, channel: 'human' as const, stage: 'unsent' as const, actor: 'human:gh:maya', text });
+    const painted = (m: Mounted) => Array.from(m.container.querySelectorAll('[data-bid="t"] .codoc-table .codoc-peer-unsent')).map(e => e.textContent).join('|');
+
+    it('counts a claim in characters, so words after an emoji are painted where they are', () => {
+        // '| a |\n|---|\n| 😀 x |': x is the 17th character, the 18th UTF-16 unit.
+        const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'before'), block('t', 'table', '| a |\n|---|\n| 😀 x |', 0)],
+                        { claims: { h: [maya(16, 17, 'x')] } });
+        expect(painted(m)).toBe('x');
+    });
+
+    it('paints a claim that arrives after the table is drawn, and clears it when it goes', () => {
+        const h = block('h', 'heading', 'T'), p = block('p', 'paragraph', 'before'), t = block('t', 'table', '| a | b |\n|---|---|\n| one | two |', 0);
+        const m = mount([h, p, t]);
+        expect(painted(m)).toBe('');
+        m.handle.adopt(proj([h, p, t], { head: 20, claims: { h: [maya(28, 31, 'two')] } }));
+        expect(painted(m)).toBe('two');
+        m.handle.adopt(proj([h, p, t], { head: 21 }));
+        expect(painted(m)).toBe('');
+    });
+
+    it('keeps its paints when only the block after it is drawn again', () => {
+        const h = block('h', 'heading', 'T'), t = block('t', 'table', '| a | b |\n|---|---|\n| one | two |', 0), claims = { h: [maya(28, 31, 'two')] };
+        const m = mount([h, t, block('q', 'paragraph', 'after')], { claims });
+        expect(painted(m)).toBe('two');
+        m.handle.adopt(proj([h, t, block('q', 'paragraph', 'after, changed', 1, 2)], { head: 20, claims }));
+        expect(m.container.querySelector('[data-bid="q"]')?.textContent).toBe('after, changed');
+        expect(painted(m)).toBe('two');
+    });
+
+    it("moves a teammate's paints with the words as the viewer types in the table, and paints the viewer's own words", () => {
+        const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'before'), block('t', 'table', '| a | b |\n|---|---|\n| one | two |', 0)],
+                        { claims: { h: [maya(28, 31, 'two')] } });
+        select(m.view, posIn(m.view, 't', 22));
+        typeText(m.view, 'x');
+        expect(painted(m)).toBe('two');
+        expect(Array.from(m.container.querySelectorAll('[data-bid="t"] .codoc-table .codoc-ink-unsent')).map(e => e.textContent)).toEqual(['x']);
+    });
+
+    it("paints the viewer's words typed inside a teammate's as the viewer's, at once", () => {
+        const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'before'), block('t', 'table', '| a | b |\n|---|---|\n| one | two |', 0)],
+                        { claims: { h: [maya(0, 33, '| a | b |\n|---|---|\n| one | two |')] } });
+        select(m.view, posIn(m.view, 't', 22));
+        typeText(m.view, 'x');
+        // As on the lines: the teammate's paint takes in words typed inside it, and the viewer's own paint is over them.
+        expect(painted(m)).toBe('a|b|x|one|two');
+        expect(Array.from(m.container.querySelectorAll('[data-bid="t"] .codoc-table .codoc-ink-unsent')).map(e => e.textContent)).toEqual(['x']);
+    });
+
+    it("paints the viewer's words in a table that had no paints", () => {
+        const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'before'), block('t', 'table', '| a | b |\n|---|---|\n| one | two |', 0)]);
+        select(m.view, posIn(m.view, 't', 25));
+        typeText(m.view, 's');
+        expect(Array.from(m.container.querySelectorAll('[data-bid="t"] .codoc-table .codoc-ink-unsent')).map(e => e.textContent)).toEqual(['s']);
+    });
+
+    it("drops a teammate's removal mark when the character before it is deleted, as the lines do", () => {
+        const cut = { bid: 't', path: 'source', start: 25, end: 25, channel: 'human' as const, stage: 'unsent' as const, actor: 'human:gh:maya', text: 's' };
+        const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'before'), block('t', 'table', '| a | b |\n|---|---|\n| one | two |', 0)],
+                        { claims: { h: [cut] } });
+        const marks = () => m.container.querySelectorAll('[data-bid="t"] .codoc-table .codoc-cut-peer').length;
+        expect(marks()).toBe(1);
+        const at = posIn(m.view, 't', 25);
+        m.view.dispatch(m.view.state.tr.delete(at - 1, at));
+        expect(m.container.querySelectorAll('[data-bid="t"] > code .codoc-cut-peer').length).toBe(0);
+        expect(marks()).toBe(0);
+    });
+
+    it('paints the words a teammate made bold when only the markers are theirs', () => {
+        // '| a |\n|---|\n| **b** c |': the markers are 14–16 and 17–19.
+        const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'before'), block('t', 'table', '| a |\n|---|\n| **b** c |', 0)],
+                        { claims: { h: [maya(14, 16, '**'), maya(17, 19, '**')] } });
+        expect(painted(m)).toBe('b');
+    });
+});
+
+describe('Escape in the document', () => {
+    it('is told to the page, which ProseMirror cannot do by leaving it unhandled', () => {
+        let told = 0;
+        const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'one two')], {}, { onEscape: () => { told++; } });
+        select(m.view, posIn(m.view, 'p', 3));
+        key(m.view, 'Escape', 27);
+        expect(told).toBe(1);
+        expect(m.view.state.selection.empty).toBe(true);
+    });
+});
+
+describe('a drawn table and an unclosed marker', () => {
+    it("keeps a teammate's paint on an unclosed ** to the marker, not the rest of the cell", () => {
+        const src = '| a |\n|---|\n| x **y z |';
+        const at = src.indexOf('**');
+        const typed = { bid: 't', path: 'source', start: at, end: at + 2, channel: 'human' as const, stage: 'unsent' as const, actor: 'human:gh:maya', text: '**' };
+        const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'before'), block('t', 'table', src, 0)], { claims: { h: [typed] } });
+        expect(m.container.querySelectorAll('[data-bid="t"] .codoc-table .codoc-peer-unsent').length).toBe(0);
+    });
+});
+
+describe('a drawn table and the arrow keys', () => {
+    it('moves the caret into the table from the block above with ArrowDown, and from below with ArrowUp', () => {
+        const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'before'), block('t', 'table', '| a | b |\n|---|---|\n| 1 | 2 |', 0),
+                         block('q', 'paragraph', 'after')]);
+        m.view.endOfTextblock = () => true;                  // jsdom lays nothing out: the caret is on the block's edge line
+        select(m.view, posIn(m.view, 'p', 6));
+        key(m.view, 'ArrowDown', 40);
+        expect(m.view.state.selection.$head.parent.attrs.bid).toBe('t');
+        expect(m.view.state.selection.$head.parentOffset).toBe(0);
+        select(m.view, posIn(m.view, 'q', 0));
+        key(m.view, 'ArrowUp', 38);
+        expect(m.view.state.selection.$head.parent.attrs.bid).toBe('t');
+        expect(m.view.state.selection.$head.parentOffset).toBe(m.view.state.selection.$head.parent.content.size);
     });
 });

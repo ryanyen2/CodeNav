@@ -103,21 +103,22 @@ export function unmountAll(): void {
 }
 afterEach(unmountAll);
 
-export function mountProj(p: Projection): Mounted {
+export function mountProj(p: Projection, host: Partial<Parameters<typeof mountEditor>[2]> = {}): Mounted {
     captured = null;
     const container = document.createElement('div');
     document.body.append(container);
     const submitted: Submission[] = [];
     const conflicts: string[] = [];
     // The viewer is human:a, the actor `block` mints its runs as.
-    const handle = mountEditor(container, p, { submit: s => submitted.push(...s), onConflict: (_b, c) => conflicts.push(c), actor: () => 'human:a' });
+    const handle = mountEditor(container, p, { submit: s => submitted.push(...s), onConflict: (_b, c) => conflicts.push(c), actor: () => 'human:a', ...host });
     if (!captured) throw new Error('the docFrom mock did not capture the shadows');
     const m = { handle, view: handle.view, shadows: captured, submitted, conflicts, proj: p, container };
     live.push(m);
     return m;
 }
 
-export const mount = (blocks: ProjectedBlock[], extra: Partial<Projection> = {}): Mounted => mountProj(proj(blocks, extra));
+export const mount = (blocks: ProjectedBlock[], extra: Partial<Projection> = {}, host: Partial<Parameters<typeof mountEditor>[2]> = {}): Mounted =>
+    mountProj(proj(blocks, extra), host);
 
 // ── reading the page ────────────────────────────────────────────────────────
 export const ids = (doc: PMNode): string[] => { const out: string[] = []; doc.forEach(x => out.push(`${x.type.name}:${x.attrs.bid}`)); return out; };

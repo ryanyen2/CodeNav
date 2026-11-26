@@ -147,7 +147,7 @@ One gesture is one batch, and a batch is the undo unit. Typing is flushed as one
 
 | gesture | where | ops | what the person sees |
 |---|---|---|---|
-| Type in a heading or paragraph | editor | `text.insert`, `text.delete` | Blue ink, unsent; none in a heading that groups features. |
+| Type in a heading or paragraph | editor | `text.insert`, `text.delete` | Blue ink, unsent, from the keystroke; none in a heading that groups features. Teammates see it in orange. |
 | Enter | editor | `block.split` | Two blocks. Splitting a heading leaves a heading and a paragraph. |
 | Enter over a selection inside one block | editor | `text.delete`, then `block.split` (two batches) | |
 | `#`..`######` and a space at the start of a block | editor | `text.delete` of the hashes, `block.set(kind = heading, level)` | A new feature. The blocks after it, up to the next heading, are its body. |
@@ -165,7 +165,7 @@ One gesture is one batch, and a batch is the undo unit. Typing is flushed as one
 | Find and Replace | editor | `text.delete`, `text.insert` | |
 | Comment on selected words | editor | `block.add(comment)`, `text.insert` of the body, `text.mark(comment)` | A card in the margin. |
 | Reply, Resolve | editor | `block.add(comment)` with the same `thread`; `block.set(status)` on each message | |
-| Build it on a comment | editor | `feature.handoff` with the thread's words as `asked` | The host runs `codoc realize` in a terminal. |
+| Hand off on a comment thread | editor | `feature.handoff`; the open thread reaches the agent through the comment kind | The host runs `codoc realize` in a terminal. |
 | Hand off (⌘S or the toolbar) | editor | `feature.handoff` per `edited` feature the projection's `editors` lists the viewer in | Ink turns from unsent to sent. A feature only a teammate edited stays edited, drawn as a ring, and goes out with their ⌘S. |
 | `codoc handoff <feature> [--asked …] [--delete-code]` | CLI | `feature.handoff` | |
 | Accept all, Reject all | editor | `plan.accept` or `plan.reject` per open plan; with Accept, `feature.handoff` for each feature a plan opened with `build` touches (the projection's `plans[].hands_off`) | Accepted words become ordinary text with the plan's author; an accepted `codoc_propose` plan is queued. |
@@ -270,7 +270,7 @@ skipped, so a second run does not stack translations. The daemon must be stopped
 
 | surface | reads |
 |---|---|
-| Ink, plan words, cuts and mark toggles, ground | `claims` in `projection.json` |
+| Ink, removals, plan words, cuts and mark toggles, ground | `claims` in `projection.json` |
 | Marker at each heading, tree rows | `phases`; `realizing` comes from the lease in `status.json`, applied by the daemon |
 | History | `attribution` runs; `history.json` for the scrubber |
 | Status line, toolbar chip | `status.json` |

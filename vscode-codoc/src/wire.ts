@@ -28,7 +28,11 @@ export type HostToPage =
     /** A sentence for the status line: something the host could not do, and why. */
     | { kind: 'notice'; text: string }
     /** Open the find widget (the VS Code keybinding reaches the page this way). */
-    | { kind: 'find'; replace: boolean };
+    | { kind: 'find'; replace: boolean }
+    /** A VS Code keybinding the page cannot take itself (VS Code acts on every
+     *  key pressed in a webview): show or hide the outline; go to a feature. */
+    | { kind: 'outline' }
+    | { kind: 'go-to' };
 
 export type PageToHost =
     /** The page has loaded and wants the projection and the status. */

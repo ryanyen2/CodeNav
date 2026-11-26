@@ -9,9 +9,17 @@
  * `text.insert` (the body) + `text.mark(comment)`; a reply is another block;
  * Resolve is `block.set(status)`; Build it hands off the anchor's feature,
  * and the open thread is the request the agent reads with it.
+ *
+ * A thread is drawn as words, not a box: who wrote each message and what they
+ * said, set beside the line it is about. Its reply field and its actions show
+ * when the thread is in use (hovered, focused, or opened from its words). A
+ * page too narrow for a margin shows one thread at a time, under its words,
+ * when they are clicked.
  */
 import type { EditorView } from '@tiptap/pm/view';
 
+import { who } from '../calc/claims';
+import { attr } from '../calc/ids';
 import { START, textField, type OpBody, type ProjectedBlock, type Projection } from '../calc/projection';
 
 interface Message { bid: string; actor: string; at: string; body: string }
@@ -125,29 +133,71 @@ export interface MarginHost {
     me?(): { actor: string; decides: boolean };
 }
 
-/** The margin: one card per open thread, hung beside its anchor block. */
+/** How wide a thread is beside the text, and the gap between them. */
+const WIDTH = 240, GAP = 48;
+
+/** Which side of its words a card over the page opens on, in the page's
+ *  coordinates: under them when it fits in the view, over them when only that
+ *  fits, else under. The caller decides once, when the card opens, and keeps
+ *  that side while it stays open, so a keystroke, an adoption or a scroll never
+ *  flips it; near the bottom edge it no longer opens below the fold. */
+export function popAbove(top: number, bottom: number, h: number, view: { top: number; bottom: number }): boolean {
+    return bottom + 6 + h > view.bottom && top - 6 - h >= view.top;
+}
+
+/** The card's top on the side chosen. */
+export const popTop = (top: number, bottom: number, h: number, above: boolean): number => above ? top - 6 - h : bottom + 6;
+
+/** The margin: one card per open thread, hung beside its anchor's line. */
 export class Margin {
     readonly el: HTMLElement;
     private threads: Thread[] = [];
     private draft: { anchor: string; anchorText: string; start: unknown; end: unknown } | null = null;
+    /** The thread opened from its words, or focused. */
+    private active: string | null = null;
+    /** For each card open over the page, the side it opened on (`popAbove`). */
+    private readonly above = new Map<string, boolean>();
+    private frame = 0;
 
     constructor(private readonly page: HTMLElement, private readonly view: () => EditorView | null, private readonly host: MarginHost) {
         this.el = document.createElement('aside');
         this.el.className = 'codoc-margin';
         page.append(this.el);
         window.addEventListener('resize', () => this.layout());
+        // Clicking commented words opens their thread; clicking elsewhere on the page closes it.
+        page.addEventListener('mousedown', ev => {
+            const t = ev.target as HTMLElement | null;
+            if (t?.closest?.('.codoc-card')) return;
+            const words = t?.closest?.('[data-comment]') as HTMLElement | null;
+            this.open(words?.dataset.comment || null);
+        });
     }
 
     update(proj: Projection): void {
         this.threads = threadsOf(proj).filter(t => t.status === 'open');
+        if (this.active && !this.threads.some(t => t.id === this.active)) this.active = null;
         this.render();
     }
 
     /** Start a thread on the current selection (the app passes the anchor refs). */
     compose(anchor: string, anchorText: string, start: unknown, end: unknown): void {
         this.draft = { anchor, anchorText, start, end };
+        this.active = null;
         this.render();
-        (this.el.querySelector('.codoc-card.is-draft textarea') as HTMLTextAreaElement | null)?.focus();
+        // Place the card before focusing it, and focus without scrolling: a
+        // field focused where it was first put (the top of the page) would
+        // take the reader's view there.
+        this.place();
+        (this.el.querySelector('.codoc-card.is-draft textarea') as HTMLTextAreaElement | null)?.focus({ preventScroll: true });
+    }
+
+    /** Open a thread (or none), as clicking its words does. */
+    open(id: string | null): void {
+        if (id === this.active) return;
+        this.active = id;
+        for (const [key, held] of this.cards) held.el.classList.toggle('is-active', key === id);
+        this.light();
+        this.layout();
     }
 
     /** One element per thread, kept across updates and keyed by its id. Only a
@@ -156,7 +206,15 @@ export class Margin {
      *  which survive a rebuild because a textarea's value lives only in the DOM. */
     private cards = new Map<string, { el: HTMLElement; key: string }>();
 
+    /** Who the cards were drawn for: a message by the viewer reads "you". */
+    private drawnFor = '';
+
     private render(): void {
+        const me = this.host.me?.().actor ?? '';
+        if (me !== this.drawnFor) {
+            this.drawnFor = me;
+            for (const [id, held] of this.cards) if (id !== 'draft') { held.el.remove(); this.cards.delete(id); }
+        }
         const want = new Map<string, Thread | null>();
         if (this.draft) want.set('draft', null);
         for (const t of this.threads) want.set(t.id, t);
@@ -168,10 +226,12 @@ export class Margin {
             const held = this.cards.get(id);
             if (held && held.key === key) { this.el.append(held.el); continue; }   // append = move into order
             const el = this.card(t, t ? null : this.draft);
+            el.classList.toggle('is-active', id === this.active);
             held?.el.replaceWith(el);
             if (!held) this.el.append(el);
             this.cards.set(id, { el, key });
         }
+        this.light();
         this.layout();
     }
 
@@ -181,25 +241,30 @@ export class Margin {
         card.className = `codoc-card${t ? '' : ' is-draft'}`;
         card.dataset.anchor = anchor;
         if (t) card.dataset.thread = t.id;
-        const quote = document.createElement('div');
-        quote.className = 'codoc-card-quote';
-        quote.textContent = t?.anchorText ?? draft!.anchorText;
-        card.append(quote);
-        for (const m of t?.messages ?? []) {
+        const me = this.host.me?.() ?? { actor: '', decides: true };
+        const msgs = t?.messages ?? [];
+        for (const m of msgs) {
             const row = document.createElement('div');
             row.className = 'codoc-card-msg';
-            const who = document.createElement('span');
-            who.className = 'codoc-card-who';
-            who.textContent = m.actor.replace(/^human:/, '').replace(/^agent:/, '') || '…';
-            const body = document.createElement('span');
+            const name = document.createElement('span');
+            name.className = 'codoc-card-who';
+            name.textContent = m.actor ? who(m.actor, me.actor) : '…';
+            const body = document.createElement('div');
+            body.className = 'codoc-card-body';
             body.textContent = m.body;
-            row.append(who, body);
+            row.append(name, body);
             card.append(row);
+        }
+        if (msgs.length > 1) {
+            const more = document.createElement('div');
+            more.className = 'codoc-card-more';
+            more.textContent = msgs.length === 2 ? '1 reply' : `${msgs.length - 1} replies`;
+            card.append(more);
         }
         const ta = document.createElement('textarea');
         ta.className = 'codoc-card-input';
-        ta.placeholder = t ? 'Reply' : 'What should change here?';
-        ta.rows = 2;
+        ta.placeholder = t ? 'Reply' : 'Comment';
+        ta.rows = 1;
         card.append(ta);
         const actions = document.createElement('div');
         actions.className = 'codoc-card-actions';
@@ -211,41 +276,98 @@ export class Margin {
             ta.value = '';
             this.render();
         };
+        // Enter sends; Shift-Enter is a new line; Escape puts the thread away.
+        ta.addEventListener('keydown', ev => {
+            if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); post(t?.scope ?? 'code'); }
+            else if (ev.key === 'Escape') { ev.preventDefault(); if (!t) { this.draft = null; this.render(); } else this.open(null); this.view()?.dom.focus({ preventScroll: true }); }
+        });
         if (t) {
-            const me = this.host.me?.() ?? { actor: '', decides: true };
             btn(actions, 'Reply', () => post(t.scope));
             if (me.decides || t.messages.find(m => m.bid === t.first)?.actor === me.actor) {
                 btn(actions, 'Resolve', () => { this.host.submit(resolveOps(t)); });
             }
-            if (me.decides) btn(actions, 'Build it', () => this.host.build(t), 'codoc-btn-human');
+            if (me.decides) btn(actions, 'Hand off', () => this.host.build(t), 'codoc-btn-human', 'Ask the agent to act on this thread');
+            card.append(actions);
         } else {
-            btn(actions, 'Comment', () => post('code'));
-            btn(actions, 'Comment + prose', () => post('both'), '', 'also bring the description in line');
+            // What the agent may change for this request: the code, or the code and the description.
+            const scope = document.createElement('label');
+            scope.className = 'codoc-scope';
+            const both = document.createElement('input');
+            both.type = 'checkbox';
+            scope.append(both, 'Also update the prose');
+            btn(actions, 'Comment', () => post(both.checked ? 'both' : 'code'), 'codoc-btn-human');
             btn(actions, 'Cancel', () => { this.draft = null; this.render(); });
+            card.append(scope, actions);
+            ta.addEventListener('keydown', ev => {
+                if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && both.checked) { ev.stopImmediatePropagation(); ev.preventDefault(); post('both'); }
+            }, { capture: true });
         }
-        card.append(actions);
-        card.addEventListener('mouseenter', () => this.light(anchor, true));
-        card.addEventListener('mouseleave', () => this.light(anchor, false));
+        if (t) card.addEventListener('focusin', () => this.open(t.id));
+        card.addEventListener('mouseenter', () => this.light(anchor));
+        card.addEventListener('mouseleave', () => this.light());
         return card;
     }
 
-    private light(anchor: string, on: boolean): void {
-        this.view()?.dom.querySelector(`[data-bid="${anchor}"]`)?.classList.toggle('is-commented', on);
+    /** The anchored words of the open thread, or of the one under the pointer, read stronger. */
+    private light(hover?: string): void {
+        const dom = this.view()?.dom;
+        if (!dom) return;
+        const ids = new Set([this.active, ...(hover ? this.threads.filter(t => t.anchor === hover).map(t => t.id) : [])]);
+        dom.querySelectorAll('[data-comment]').forEach(e => e.classList.toggle('is-active', ids.has((e as HTMLElement).dataset.comment ?? '')));
     }
 
-    /** Hang each card at its anchor's top; stack the ones that would overlap. */
+    /** Hang each thread beside its words, stacking the ones that would overlap,
+     *  or, when the page has no room beside the text, show the open one under
+     *  its words. Runs on every change to the page, in the next frame, so a
+     *  thread stays with its line while anyone types above it. */
     layout(): void {
+        if (this.frame) return;
+        this.frame = requestAnimationFrame(() => { this.frame = 0; this.place(); });
+    }
+
+    private place(): void {
         const v = this.view();
         if (!v) return;
-        const pageTop = this.page.getBoundingClientRect().top - this.page.scrollTop;
+        const box = this.page.getBoundingClientRect();
+        const ox = box.left - this.page.scrollLeft, oy = box.top - this.page.scrollTop;
+        const column = v.dom.getBoundingClientRect();
+        const room = box.right - column.right >= WIDTH + GAP + 16;
+        const left = column.right - ox + GAP;
         let floor = 0;
+        const seen = new Set<string>();
         for (const card of Array.from(this.el.children) as HTMLElement[]) {
-            const a = v.dom.querySelector(`[data-bid="${card.dataset.anchor}"]`) as HTMLElement | null;
-            const top = a ? a.getBoundingClientRect().top - pageTop : floor;
-            const y = Math.max(top, floor);
+            const id = card.dataset.thread ?? '';
+            // Any mark inside a comment's words (bold, a link, a citation) cuts
+            // them into spans: the card answers to all of them, first to last.
+            const spans = id ? Array.from(v.dom.querySelectorAll(`[data-comment=${attr(id)}]`)) : [];
+            const anchor = v.dom.querySelector(`[data-bid=${attr(card.dataset.anchor ?? '')}]`);
+            const rects = (spans.length ? spans : anchor ? [anchor] : []).map(e => e.getBoundingClientRect());
+            const r = rects.length ? { top: Math.min(...rects.map(x => x.top)), bottom: Math.max(...rects.map(x => x.bottom)) } : null;
+            const key = id || `draft:${card.dataset.anchor ?? ''}`;
+            seen.add(key);
+            const pop = !room;
+            const shown = room || card.classList.contains('is-draft') || id === this.active;
+            card.hidden = !shown;
+            card.classList.toggle('is-pop', pop);
+            if (!shown || !pop) this.above.delete(key);
+            if (!shown) continue;
+            if (pop) {
+                card.style.left = `${Math.max(column.left - ox, 8)}px`;
+                if (r) {
+                    const t = r.top - oy, b = r.bottom - oy, h = card.offsetHeight;
+                    let up = this.above.get(key);
+                    if (up === undefined) this.above.set(key, up = popAbove(t, b, h, { top: box.top - oy, bottom: box.bottom - oy }));
+                    card.style.top = `${popTop(t, b, h, up)}px`;
+                } else card.style.top = `${floor + 6}px`;
+                continue;
+            }
+            const y = Math.max(r ? r.top - oy : floor, floor);
+            card.style.left = `${left}px`;
             card.style.top = `${y}px`;
-            floor = y + card.offsetHeight + 8;
+            floor = y + card.offsetHeight + 16;
         }
+        // A thread that went away (resolved, deleted) takes its side with it.
+        for (const key of [...this.above.keys()]) if (!seen.has(key)) this.above.delete(key);
     }
 }
 

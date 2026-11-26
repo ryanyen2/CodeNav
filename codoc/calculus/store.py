@@ -111,6 +111,12 @@ class Watermarks:
     handoff: dict = field(default_factory=dict)     # Frontier
     realized: dict = field(default_factory=dict)    # Frontier
     handoffs: list[OpId] = field(default_factory=list)   # hand-off op ids, oldest first
+    # What each hand-off still in force covered, by its op. Whether a person
+    # deleting their own words takes them back (nothing to ask for) or removes
+    # words they asked for (a request) turns on whether a hand-off covered the
+    # typing and not the deleting; a fold keeps this where it would drop the
+    # hand-off ops themselves.
+    handoff_covers: dict[OpId, dict] = field(default_factory=dict)
     # When the code under this feature last moved (a detach, or new hashes on a
     # binding it already had: `ops.moved_code`), and when a realization last settled it. Drift is
     # "the code moved and nobody has looked at the prose since": these two
@@ -589,6 +595,6 @@ class Store:
             "blocks": blocks,
             "bindings": sorted((k, v.to_json()) for k, v in self.bindings.items()),
             "plans": sorted((p.id, {**p.to_json(), "ops": sorted(p.ops)}) for p in self.plans.values()),
-            "watermarks": {fid: {"handoff": w.handoff, "realized": w.realized}
+            "watermarks": {fid: {"handoff": w.handoff, "realized": w.realized, "handoff_covers": w.handoff_covers}
                            for fid, w in self.watermarks_by_fid.items() if w.handoff or w.realized},
         }

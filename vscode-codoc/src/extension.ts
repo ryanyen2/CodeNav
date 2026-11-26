@@ -158,6 +158,11 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.commands.registerCommand('codoc.serve.startTunnel', () => serve(true)),
         vscode.commands.registerCommand('codoc.find', () => CodocEditorProvider.find(false)),
         vscode.commands.registerCommand('codoc.replace', () => CodocEditorProvider.find(true)),
+        vscode.commands.registerCommand('codoc.toggleOutline', () => CodocEditorProvider.toActive({ kind: 'outline' })),
+        vscode.commands.registerCommand('codoc.goTo', () => CodocEditorProvider.toActive({ kind: 'go-to' })),
+        // A key the page handles itself (bold, a link) that VS Code would
+        // otherwise also act on: bound here to nothing, while the tree is open.
+        vscode.commands.registerCommand('codoc.pageKey', () => undefined),
         vscode.window.registerUriHandler({ handleUri(uri) { if (uri.path === '/setup') void vscode.commands.executeCommand('codoc.setup'); } }),
     );
 

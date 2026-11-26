@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { OpBody, TextField } from '../../../web/calc/projection';
-import { Margin } from '../../../web/editor/comments';
-import { block, mount, proj } from './harness';
+import { Margin, popAbove, popTop } from '../../../web/editor/comments';
+import { block, mount, mountProj, proj } from './harness';
 
 describe('the margin', () => {
     // Every settle anywhere publishes a projection, so cards are updated while
@@ -58,5 +58,89 @@ describe('the margin', () => {
         };
         expect(offered('human:gh:mallory')).toBe(false);
         expect(offered('human:gh:alice')).toBe(true);
+    });
+});
+
+// A card over the page opens where it can be read without scrolling: under
+// its words, or over them when the words sit near the bottom of the view.
+describe('popAbove and popTop', () => {
+    const view = { top: 1000, bottom: 1700 };
+    const at = (t: number, b: number) => popTop(t, b, 100, popAbove(t, b, 100, view));
+    it('puts the card under its words when it fits', () => expect(at(1200, 1220)).toBe(1226));
+    it('puts it over its words near the bottom of the view', () => expect(at(1600, 1620)).toBe(1494));
+    it('keeps it under when it fits neither way', () => expect(at(1050, 1650)).toBe(1656));
+});
+
+// Over the page, a thread's card answers to all of its words, which any mark
+// inside them cuts into spans, and keeps the side it opened on while it is open.
+describe('a thread card over the page', () => {
+    const text = 'one two three';
+    const setup = () => {
+        const p = proj([block('h', 'heading', 'T'), block('p1', 'paragraph', text),
+            { id: 'c1', kind: 'comment', level: 0, rank: 'z', head: 1, fields: { thread: 'c1', anchor: 'p1', anchor_text: text,
+              scope: 'code', status: 'open', body: { text: 'why?', spans: [],
+              runs: [{ op: 'o', k0: 0, start: 0, end: 4, actor: 'human:gh:bob', at: '1', plan: null }] } } }]);
+        (p.blocks[1].fields.text as TextField).spans.push({ kind: 'comment', attrs: { block: 'c1' }, start: 0, end: 13 },
+                                                          { kind: 'bold', attrs: {}, start: 4, end: 7 });
+        const m = mountProj(p);
+        const page = document.createElement('div');
+        document.body.append(page);
+        const margin = new Margin(page, () => m.view, { submit: () => undefined, build: () => undefined, newBid: () => 'c-new', featureOf: () => 'h' });
+        margin.update(p);
+        return { m, page, margin };
+    };
+    // Laid out by hand: a page 800 wide with no room beside a 700-wide column;
+    // the words on two lines, 600-620 and 640-660; a card 100 high.
+    const laidOut = (m: ReturnType<typeof setup>['m'], page: HTMLElement, view: { bottom: number }, run: () => void) => {
+        const rect = (top: number, bottom: number, right = 700) => ({ top, bottom, left: 0, right, width: right, height: bottom - top, x: 0, y: top, toJSON: () => ({}) });
+        const orig = Element.prototype.getBoundingClientRect;
+        const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')!;
+        Element.prototype.getBoundingClientRect = function (this: Element) {
+            if (this === page) return rect(0, view.bottom, 800) as DOMRect;
+            if (this === m.view.dom) return rect(0, 2000) as DOMRect;
+            if ((this as HTMLElement).dataset?.comment) return (this.textContent === ' three' ? rect(640, 660) : rect(600, 620)) as DOMRect;
+            return rect(0, 0) as DOMRect;
+        };
+        Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get() { return (this as HTMLElement).classList.contains('codoc-card') ? 100 : 0; } });
+        try { run(); } finally { Element.prototype.getBoundingClientRect = orig; Object.defineProperty(HTMLElement.prototype, 'offsetHeight', height); }
+    };
+    const place = (margin: Margin) => (margin as unknown as { place(): void }).place();
+    const top = (page: HTMLElement) => (page.querySelector('.codoc-card:not([hidden])') as HTMLElement).style.top;
+
+    it('opens under the last of its words, not under the first span', () => {
+        const { m, page, margin } = setup();
+        expect(m.view.dom.querySelectorAll('[data-comment]').length).toBe(3);
+        margin.open('c1');
+        laidOut(m, page, { bottom: 2000 }, () => place(margin));
+        expect(top(page)).toBe('666px');
+    });
+
+    it('keeps the side it opened on until it closes', () => {
+        const { m, page, margin } = setup();
+        const view = { bottom: 700 };                                // no room under the words: over them
+        margin.open('c1');
+        laidOut(m, page, view, () => {
+            place(margin);
+            expect(top(page)).toBe('494px');
+            view.bottom = 2000;                                      // a scroll or a resize: room under them now
+            place(margin);
+            expect(top(page)).toBe('494px');
+            margin.open(null);
+            place(margin);
+            margin.open('c1');
+            place(margin);
+            expect(top(page)).toBe('666px');
+        });
+    });
+
+    it('forgets the side of a thread that went away', () => {
+        const { m, page, margin } = setup();
+        margin.open('c1');
+        laidOut(m, page, { bottom: 700 }, () => place(margin));
+        const sides = (margin as unknown as { above: Map<string, boolean> }).above;
+        expect(sides.get('c1')).toBe(true);
+        margin.update(proj([block('h', 'heading', 'T'), block('p1', 'paragraph', text)]));     // the thread is gone
+        laidOut(m, page, { bottom: 700 }, () => place(margin));
+        expect(sides.size).toBe(0);
     });
 });

@@ -11,21 +11,102 @@
  * item's number on it.
  */
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state';
+import { Mapping, ReplaceStep } from '@tiptap/pm/transform';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
-import { PHASE_CHANNEL, PHASE_LABEL, paintsFor, theirEdits, type Paint } from '../calc/claims';
-import { pathOf, refEq, refsOf, textField, type CharRef, type Phase, type ProjectedBlock, type Projection } from '../calc/projection';
+import { PHASE_LABEL, paintsFor, type Paint } from '../calc/claims';
+import { SOURCE, inFrontier, isOneLine, isProvisional, kindOf, pathOf, refEq, refsOf, textField, type CharRef, type Phase, type ProjectedBlock, type Projection } from '../calc/projection';
 import type { Shadow } from '../calc/shadow';
 import { REPLACED } from './commands';
+import { icon } from './icons';
 import { insideBlocks, sameStructure } from './guards';
 
 /** What the page is showing: the projection in hand, whether the History stance is on,
- *  and who the viewer is (only their own words are inked). */
+ *  and who the viewer is (their words are drawn as theirs, anyone else's as a teammate's). */
 export interface Shown {
     projection: Projection;
     history: boolean;
     viewer: () => string;
+    /** Whether words the viewer types into this block are ink: not in a group
+     *  heading's feature, and not by a suggester (whose words become a plan). */
+    inks?: (bid: string, doc: PMNode) => boolean;
+}
+
+/** The viewer's own words that no projection shows yet, as the ink the next
+ *  projection will draw on them: provisional characters, and characters of ops
+ *  past the projection's frontier, outside every claim the block has. */
+function fresh(doc: PMNode, b: PMNode, pb: ProjectedBlock | undefined, shadow: Shadow | undefined, painted: Paint[], shown: Shown): Paint[] {
+    const bid = b.attrs.bid as string;
+    if (!shadow || !shown.inks || !isOneLine(kindOf(b)) && !SOURCE.has(kindOf(b))) return [];
+    const frontier = shown.projection.frontier;
+    const f = pb ? textField(pb, pathOf(pb.kind)) : null;
+    const known = new Set((f?.runs ?? []).map(r => r.op));
+    const covered = (i: number) => painted.some(p => p.start <= i && i < p.end);
+    const out: Paint[] = [];
+    let run: Paint | null = null;
+    shadow.refs.forEach((r, i) => {
+        const mine = (isProvisional(r) || (!known.has(r[0]) && !inFrontier(r[0], frontier))) && !covered(i);
+        if (!mine) { run = null; return; }
+        if (run && run.end === i) run.end = i + 1;
+        else { run = { bid, start: i, end: i + 1, cls: 'ink-unsent', title: 'you · not handed off yet' }; out.push(run); }
+    });
+    // Asked last: whether a block's words are ink walks the document, and
+    // almost every block has no unanswered words to ask about.
+    return out.length && shown.inks(bid, doc) ? out : [];
+}
+
+/** A removal: a mark with no width at its place, so nothing moves when one
+ *  arrives; the words it took are inside it, for the hover card and for
+ *  "Show removed words". */
+function removalMark(at: number, p: Pick<Paint, 'cls' | 'title' | 'text'>, key: string, spec: Record<string, unknown> = {}): Decoration {
+    return Decoration.widget(at, () => {
+        const el = document.createElement('span');
+        el.className = `codoc-paint codoc-${p.cls}`;
+        el.contentEditable = 'false';
+        el.dataset.tip = p.title;
+        el.setAttribute('aria-label', `${p.title}: ${p.text}`);
+        const gone = document.createElement('del');
+        gone.className = 'codoc-gone';
+        gone.textContent = p.text ?? '';
+        el.append(gone);
+        return el;
+    }, { side: -1, marks: [], ignoreSelection: true, key, ...spec });
+}
+
+/** Maps positions in the document before step `i` back to the one before the
+ *  transaction. Built from the first `i` maps: `Mapping.invert` ignores a
+ *  slice's bounds and would undo every step. */
+function before(tr: Transaction, i: number): Mapping {
+    return new Mapping(tr.mapping.maps.slice(0, i)).invert();
+}
+
+/** What a transaction removed inside one block: where, in its new document,
+ *  the words were, the words, and their range in the document before it. */
+function removed(tr: Transaction): Array<{ at: number; text: string; from: number; to: number }> {
+    const out: Array<{ at: number; text: string; from: number; to: number }> = [];
+    tr.steps.forEach((step, i) => {
+        if (!(step instanceof ReplaceStep)) return;
+        const doc = tr.docs[i], rest = tr.mapping.slice(i + 1), back = before(tr, i);
+        step.getMap().forEach((from, to, at) => {
+            if (to <= from) return;
+            const $f = doc.resolve(from), $t = doc.resolve(to);
+            if ($f.depth < 1 || !$f.sameParent($t) || !$f.parent.isTextblock) return;
+            out.push({ at: rest.map(at, -1), text: doc.textBetween(from, to), from: back.map(from, 1), to: back.map(to, -1) });
+        });
+    });
+    return out;
+}
+
+/** What a typing transaction inserted, as ranges in its new document. */
+function inserted(tr: Transaction): Array<{ from: number; to: number }> {
+    const out: Array<{ from: number; to: number }> = [];
+    tr.steps.forEach((step, i) => {
+        if (!(step instanceof ReplaceStep) || !step.slice.size) return;
+        const rest = tr.mapping.slice(i + 1);
+        step.getMap().forEach((_a, _b, from, to) => { if (to > from) out.push({ from: rest.map(from, -1), to: rest.map(to, 1) }); });
+    });
+    return out;
 }
 
 /** Transaction meta: redraw the decorations though the document did not change. */
@@ -86,39 +167,45 @@ export function listNumbers(): Plugin<DecorationSet> {
 function decorationsFor(doc: PMNode, paints: Map<string, Paint[]>, shown: Shown,
                         only?: ReadonlySet<string>): Decoration[] {
     const decos: Decoration[] = [];
-    const viewer = shown.viewer();
     doc.forEach((block, pos) => {
         const bid = block.attrs.bid as string | null;
         if (!bid || (only && !only.has(bid))) return;
+        // Beside a heading, a clock when a build is about to rewrite the
+        // feature: queued, planned or being built. Every other state shows in
+        // the words themselves, the outline and the ruler.
         if (block.type.name === 'heading') {
             const phase: Phase = shown.projection.phases[bid] ?? 'synced';
-            const theirs = theirEdits(shown.projection, bid, viewer);
-            if (phase !== 'synced') {
+            if (phase === 'queued' || phase === 'planned' || phase === 'realizing') {
                 decos.push(Decoration.widget(pos + 1, () => {
                     const el = document.createElement('span');
-                    el.className = `codoc-marker codoc-marker-${phase} codoc-ch-${PHASE_CHANNEL[phase]}${theirs ? ' is-theirs' : ''}`;
-                    el.title = theirs || PHASE_LABEL[phase];
-                    el.setAttribute('aria-label', el.title);
+                    el.className = `codoc-marker codoc-marker-${phase}`;
+                    el.innerHTML = icon('clock', 14);
+                    el.setAttribute('role', 'img');
+                    el.dataset.tip = PHASE_LABEL[phase];
+                    el.setAttribute('aria-label', PHASE_LABEL[phase]);
                     return el;
-                }, { side: -1, key: `marker:${bid}:${phase}:${theirs}` }));
+                }, { side: -1, key: `marker:${bid}:${phase}` }));
             }
+        }
+        // A drawn table paints its changes in its cells (table.ts), so a change
+        // on it never swaps the table for its lines and nothing below moves.
+        if ((paints.get(bid)?.length ?? 0) > 0 && block.type.name === 'source' && block.attrs.kind === 'table') {
+            const cells = paints.get(bid)!.map(p => ({ ...p, start: unitOffset(block, p.start), end: unitOffset(block, p.end) }));
+            decos.push(Decoration.node(pos, pos + block.nodeSize, {}, { cells }));
         }
         for (const p of paints.get(bid) ?? []) {
             const from = pos + 1 + unitOffset(block, p.start);
-            if (p.cls === 'code-removed') {
-                decos.push(Decoration.widget(from, () => {
-                    const el = document.createElement('span');
-                    el.className = 'codoc-paint codoc-code-removed';
-                    el.textContent = p.text ?? '';
-                    el.title = p.title;
-                    el.setAttribute('aria-description', p.title);
-                    return el;
-                }, { side: 0, key: `removed:${bid}:${p.start}:${p.text?.length ?? 0}` }));
+            // A removal (a person's, or the code's) is a mark at its place
+            // with no width, so nothing moves when one arrives; the words it
+            // took are inside it, for the hover card and for "Show removed words".
+            if (p.end <= p.start) {
+                if (p.text) decos.push(removalMark(from, p, `removed:${p.cls}:${bid}:${p.start}:${p.text}`));
                 continue;
             }
             const to = pos + 1 + unitOffset(block, p.end);
             if (to > from) {
-                decos.push(Decoration.inline(from, to, { class: `codoc-paint codoc-${p.cls}`, title: p.title, 'aria-description': p.title }));
+                decos.push(Decoration.inline(from, to, { class: `codoc-paint codoc-${p.cls}`, 'data-tip': p.title, 'aria-description': p.title,
+                                                         ...(p.plan ? { 'data-plan': p.plan } : {}) }, { cls: p.cls }));
             }
         }
     });
@@ -157,6 +244,57 @@ function onPage(paints: Paint[], b: ProjectedBlock, shadow: Shadow | undefined):
         }
     }
     return out;
+}
+
+/** A drawn table reads its paints from its node decoration's spec, which
+ *  mapping carries as a whole. Move each paint with its words, as an inline
+ *  decoration moves (a span keeps out words typed at its edges; a removal stays
+ *  before them), and add the viewer's own new words, so the cells are right
+ *  before the projection that answers the typing arrives. */
+function moveTablePaints(tr: Transaction, prev: DecorationSet, set: DecorationSet, doc: PMNode,
+                         inked: ReadonlyArray<{ from: number; to: number }>, cuts: ReadonlyArray<{ at: number; text: string }>,
+                         dirty: ReadonlySet<string>): DecorationSet {
+    // Only a table the transaction touched: its ranges, in the document before
+    // it; once each, however many of its words changed.
+    const touched = new Map<number, Decoration>();
+    tr.steps.forEach((step, i) => {
+        const back = before(tr, i);
+        step.getMap().forEach((from, to) => { for (const d of prev.find(back.map(from, -1), back.map(to, 1), spec => !!spec.cells)) touched.set(d.from, d); });
+    });
+    const mine = (pos: number, end: number, bid: string): Paint[] => [
+        ...inked.filter(r => r.from > pos && r.to < end)
+            .map(r => ({ bid, start: r.from - pos - 1, end: r.to - pos - 1, cls: 'ink-unsent' as const, title: 'you · not handed off yet' })),
+        ...cuts.filter(c => c.at > pos && c.at < end)
+            .map(c => ({ bid, start: c.at - pos - 1, end: c.at - pos - 1, cls: 'cut-you' as const, title: 'you removed this · not handed off yet', text: c.text }))];
+    const done = new Set<number>();
+    for (const d of touched.values()) {
+        const cells = (d.spec as { cells: Paint[] }).cells;
+        const at = tr.mapping.mapResult(d.from, 1);
+        const node = at.deleted ? null : doc.nodeAt(at.pos);
+        if (!node || dirty.has(node.attrs.bid as string)) continue;       // gone, or drawn again from the projection
+        done.add(at.pos);
+        const a = d.from + 1, b = at.pos + 1, end = at.pos + node.nodeSize;
+        const moved: Paint[] = cells.flatMap(p => {
+            // A removal goes with the character before it, as its widget does on the lines.
+            if (p.end <= p.start) { const k = tr.mapping.mapResult(a + p.start, -1); return k.deleted ? [] : [{ ...p, start: k.pos - b, end: k.pos - b }]; }
+            const s = tr.mapping.map(a + p.start, 1) - b, e = tr.mapping.map(a + p.end, -1) - b;
+            return e > s ? [{ ...p, start: s, end: e }] : [];
+        });
+        moved.push(...mine(at.pos, end, node.attrs.bid as string));
+        if (JSON.stringify(moved) === JSON.stringify(cells)) continue;
+        set = set.remove(set.find(at.pos, at.pos).filter(x => x.from === at.pos && (x.spec as { cells?: unknown }).cells))
+                 .add(doc, [Decoration.node(at.pos, end, {}, { cells: moved })]);
+    }
+    // A table with no paints yet takes the viewer's new words and removals too.
+    for (const r of [...inked, ...cuts.map(c => ({ from: c.at, to: c.at }))]) {
+        const $at = doc.resolve(r.from);
+        if ($at.depth < 1) continue;
+        const node = $at.node(1), pos = $at.before(1);
+        if (node.type.name !== 'source' || node.attrs.kind !== 'table' || done.has(pos) || dirty.has(node.attrs.bid as string)) continue;
+        done.add(pos);
+        set = set.add(doc, [Decoration.node(pos, pos + node.nodeSize, {}, { cells: mine(pos, pos + node.nodeSize, node.attrs.bid as string) })]);
+    }
+    return set;
 }
 
 /** Where each of `bids` sits in the document, as a `[from, to)` range. */
@@ -205,9 +343,55 @@ export class Paints {
                     const paints = this.refresh(state.doc);
                     let set = prev.map(tr.mapping, state.doc);
                     if (dirty.size) {
-                        for (const r of blockRanges(state.doc, dirty)) set = set.remove(set.find(r.from, r.to));
+                        // Inside the block's edges: a range's ends touch the node
+                        // decorations of the blocks before and after it (a drawn
+                        // table's paints), which are not this block's to remove.
+                        for (const r of blockRanges(state.doc, dirty)) set = set.remove(set.find(r.from + 1, r.to - 1));
                         set = set.add(state.doc, decorationsFor(state.doc, paints, this.shown, dirty));
                     }
+                    // Words the viewer just typed are ink from the keystroke,
+                    // not from the projection that answers it half a second
+                    // later; a redraw of the block reads them from the shadow.
+                    const inked: Array<{ from: number; to: number }> = [];
+                    const cuts: Array<{ at: number; text: string }> = [];
+                    if (tr.docChanged && !tr.getMeta(REPLACED) && this.shown.inks) {
+                        const marks: Decoration[] = [];
+                        // Words the viewer removed are a removal from the keystroke,
+                        // as the next projection will draw it; their own words not
+                        // handed off yet go without a trace.
+                        for (const r of removed(tr)) {
+                            const $at = state.doc.resolve(r.at);
+                            const bid = $at.depth >= 1 ? $at.node(1).attrs.bid as string | null : null;
+                            if (!bid || dirty.has(bid) || !this.shown.inks(bid, state.doc)) continue;
+                            const own = prev.find(r.from, r.to, spec => spec.cls === 'ink-unsent');
+                            let kept = '';
+                            for (let k = r.from; k < r.to; k++) if (!own.some(d => d.from <= k && k < d.to)) kept += r.text[k - r.from] ?? '';
+                            if (!kept) continue;
+                            // Holding Backspace or Delete grows one mark rather than
+                            // stacking one per character: the words join it before or after.
+                            let text = kept;
+                            for (const o of prev.find(r.from, r.to, spec => spec.local === true)) {
+                                const was = (o.spec as { text: string; key: string });
+                                if (o.from === r.to) text = text + was.text;
+                                else if (o.from === r.from) text = was.text + text;
+                                else continue;
+                                set = set.remove(set.find(r.at, r.at, spec => spec.key === was.key));
+                            }
+                            const cut = { cls: 'cut-you' as const, title: 'you removed this · not handed off yet', text };
+                            marks.push(removalMark(r.at, cut, `removed:cut-you:${bid}:local:${r.at}:${text}`, { local: true, text }));
+                            cuts.push({ at: r.at, text: kept });
+                        }
+                        for (const r of inserted(tr)) {
+                            const $at = state.doc.resolve(r.from);
+                            const bid = $at.depth >= 1 ? $at.node(1).attrs.bid as string | null : null;
+                            if (bid && !dirty.has(bid) && this.shown.inks(bid, state.doc)) {
+                                marks.push(Decoration.inline(r.from, r.to, { class: 'codoc-paint codoc-ink-unsent', 'data-tip': 'you · not handed off yet' }, { cls: 'ink-unsent' }));
+                                inked.push(r);
+                            }
+                        }
+                        if (marks.length) set = set.add(state.doc, marks);
+                    }
+                    if (tr.docChanged && !tr.getMeta(REPLACED)) set = moveTablePaints(tr, prev, set, state.doc, inked, cuts, dirty);
                     return set;
                 },
             },
@@ -245,14 +429,18 @@ export class Paints {
                 if (block.type.name === 'heading') fid = bid;
                 this.featureOf.set(bid, fid);
                 const pb = byId.get(bid);
-                if (pb) this.byBlock.set(bid, onPage(paintsFor(pb, projection, history, viewer), pb, this.shadows.get(bid)));
+                const ps = pb ? onPage(paintsFor(pb, projection, history, viewer), pb, this.shadows.get(bid)) : [];
+                this.byBlock.set(bid, [...ps, ...fresh(doc, block, pb, this.shadows.get(bid), ps, this.shown)]);
             });
         } else {
+            const nodes = new Map<string, PMNode>();
+            doc.forEach(n => { if (this.dirty.has(n.attrs.bid as string)) nodes.set(n.attrs.bid as string, n); });
             for (const bid of this.dirty) {
                 if (!this.featureOf.has(bid)) continue;
                 const pb = projection.blocks.find(b => b.id === bid);
-                if (pb) this.byBlock.set(bid, onPage(paintsFor(pb, projection, history, viewer), pb, this.shadows.get(bid)));
-                else this.byBlock.delete(bid);
+                const ps = pb ? onPage(paintsFor(pb, projection, history, viewer), pb, this.shadows.get(bid)) : [];
+                const node = nodes.get(bid);
+                this.byBlock.set(bid, node ? [...ps, ...fresh(doc, node, pb, this.shadows.get(bid), ps, this.shown)] : ps);
             }
         }
         this.all = false;

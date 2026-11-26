@@ -539,3 +539,133 @@ def test_accepting_a_build_plan_hands_off_its_features_but_not_a_group_it_adds()
     heading(ag, s, "r", "Refunds", level=2, after="g", plan="P")
     assert s.plans["P"].asks_for_code and s.is_group("g")
     assert projection(s)["plans"][0]["hands_off"] == ["r"]
+
+
+def test_a_typo_fixed_before_a_hand_off_asks_for_nothing_after_it_and_after_a_fold(tmp_path):
+    """Typing a character and deleting it before any hand-off takes it back,
+    even once a later hand-off covers both the typing and the deleting: a
+    browser that types a non-breaking space and swaps it for a plain one, or a
+    person fixing a typo, must not reach the agent as `removed:` lines or the
+    page as removals. Words handed off and then deleted still are a removal.
+    The hand-off clocks that decide it survive a fold."""
+    from codoc.calculus.derive import removals
+    from tests.helpers import fold
+    cd = tmp_path / ".codoc"
+    ws = Workspace(cd)
+    seed_loop(ws)
+    end = lambda: list(ws.store.blocks["p1"].text().last_live_ref())   # noqa: E731
+    put = lambda text: ws.submit([{"kind": K.TEXT_INSERT, "target": {"bid": "p1", "path": "text"},   # noqa: E731
+                                   "payload": {"after": end(), "text": text}}], actor="human:local")
+    cut = lambda: ws.submit([{"kind": K.TEXT_DELETE, "target": {"bid": "p1", "path": "text"},   # noqa: E731
+                              "payload": {"from": end(), "to": end()}}], actor="human:local")
+    put("\xa0")
+    cut()
+    put(" R")
+    ws.submit([{"kind": K.FEATURE_HANDOFF, "target": {"fid": "h1"}, "payload": {}}], actor="human:local")
+    assert removals(ws.store, "h1") == []
+    assert not [line for line in directive(ws.store, "h1").splitlines() if line.startswith("removed:")]
+    cut()                                                   # "R", handed off, now deleted
+    assert [(c.stage, c.text) for c in removals(ws.store, "h1")] == [("unsent", "R")]
+    ws.close()
+    fold(cd)
+    after = Workspace(cd)
+    assert [(c.stage, c.text) for c in removals(after.store, "h1")] == [("unsent", "R")]
+    assert after.store.watermarks("h1").handoff_covers
+    after.close()
+
+
+def _typing(tmp_path, actor="human:local"):
+    """A workspace on the loop's seed, and ways to type at the end of p1 and delete its last character."""
+    ws = Workspace(tmp_path / ".codoc")
+    seed_loop(ws)
+    end = lambda: list(ws.store.blocks["p1"].text().last_live_ref())   # noqa: E731
+    put = lambda text: ws.submit([{"kind": K.TEXT_INSERT, "target": {"bid": "p1", "path": "text"},   # noqa: E731
+                                   "payload": {"after": end(), "text": text}}], actor=actor)
+    cut = lambda: ws.submit([{"kind": K.TEXT_DELETE, "target": {"bid": "p1", "path": "text"},   # noqa: E731
+                              "payload": {"from": end(), "to": end()}}], actor=actor)
+    return ws, put, cut
+
+
+def test_a_redo_of_a_delete_after_a_hand_off_is_a_removal(tmp_path):
+    """Delete, undo (the words are back), hand off (asking for them), redo:
+    the redo kills the words as the delete did, for identity, and records that
+    it killed them again, so the removal is the person's unsent request."""
+    from codoc.calculus.derive import phase, removals
+    ws, put, cut = _typing(tmp_path)
+    put(" R")
+    (d,) = cut()
+    (r,) = ws.submit(d.inverse, actor="human:local")
+    ws.submit([{"kind": K.FEATURE_HANDOFF, "target": {"fid": "h1"}, "payload": {}}], actor="human:local")
+    (redo,) = ws.submit(r.inverse, actor="human:local")
+    assert redo.conflict is None and not ws.store.blocks["p1"].text().live_text().endswith("R")
+    assert [(c.stage, c.text) for c in removals(ws.store, "h1")] == [("unsent", "R")]
+    assert phase(ws.store, "h1") == "edited"
+    (u,) = ws.submit(redo.inverse, actor="human:local")                 # and its undo gives R back, plainly
+    assert u.conflict is None and removals(ws.store, "h1") == []
+
+
+def test_a_hand_off_that_never_saw_the_typing_asks_for_nothing(tmp_path):
+    """Another checkout's hand-off, given before it pulled the words, did not
+    cover them, so deleting them before this checkout's own hand-off is a typo fixed."""
+    from codoc.calculus.derive import removals
+    ws, put, cut = _typing(tmp_path)
+    before = dict(ws.store.frontier)
+    put(" R")
+    ws.submit([{"kind": K.FEATURE_HANDOFF, "target": {"fid": "h1"}, "payload": {"covers": before}}], actor="human:b@x.org")
+    cut()
+    ws.submit([{"kind": K.FEATURE_HANDOFF, "target": {"fid": "h1"}, "payload": {}}], actor="human:local")
+    assert removals(ws.store, "h1") == []
+
+
+def test_an_undone_hand_off_is_forgotten_by_a_partial_fold_too(tmp_path):
+    """An undone hand-off leaves nothing behind, so a fold that cannot see the
+    hand-off op (an open plan elsewhere keeps the cut short) gives the same removals."""
+    from codoc.calculus.derive import removals
+    from codoc.workspace.snapshot import write_snapshot
+    cd = tmp_path / ".codoc"
+    ws, put, cut = _typing(tmp_path)
+    put(" R")
+    (h,) = ws.submit([{"kind": K.FEATURE_HANDOFF, "target": {"fid": "h1"}, "payload": {}}], actor="human:local")
+    cut()
+    ws.submit([{"kind": K.BLOCK_ADD, "target": {"bid": "h2"}, "payload": {"kind": HEADING, "level": 1, "after": "p1"}},
+               {"kind": K.TEXT_INSERT, "target": {"bid": "h2", "path": "text"}, "payload": {"after": START, "text": "Two"}},
+               {"kind": K.BLOCK_ADD, "target": {"bid": "p2"}, "payload": {"kind": PARAGRAPH, "after": "h2"}},
+               {"kind": K.TEXT_INSERT, "target": {"bid": "p2", "path": "text"}, "payload": {"after": START, "text": "Body."}}], actor="loop")
+    pid = ws.open_plan(actor="loop", kind="edit", target="p2")
+    e2 = list(ws.store.blocks["p2"].text().last_live_ref())
+    ws.submit([{"kind": K.TEXT_INSERT, "target": {"bid": "p2", "path": "text"}, "payload": {"after": e2, "text": " Maybe."}}],
+              actor="loop", plan=pid)
+    ws.submit(h.inverse, actor="human:local")
+    ws.submit([{"kind": K.FEATURE_HANDOFF, "target": {"fid": "h1"}, "payload": {}}], actor="human:local")
+    before = [(c.stage, c.text) for c in removals(ws.store, "h1")]
+    assert write_snapshot(cd, ws.store, ws.clock) is not None
+    ws.close()
+    after = Workspace(cd, readonly=True)
+    assert [(c.stage, c.text) for c in removals(after.store, "h1")] == before == []
+    after.close()
+
+
+def test_a_snapshot_from_before_hand_off_covers_still_counts_a_later_removal(tmp_path):
+    """A snapshot written before hand-offs recorded what each covered carries
+    only their union; a deletion of those words made after the fold is still
+    a removal, not a typo taken back."""
+    import json
+    from codoc.calculus.derive import removals
+    from codoc.workspace import log as L
+    from tests.helpers import fold
+    cd = tmp_path / ".codoc"
+    ws, put, cut = _typing(tmp_path)
+    put(" R")
+    ws.submit([{"kind": K.FEATURE_HANDOFF, "target": {"fid": "h1"}, "payload": {}}], actor="human:local")
+    ws.close()
+    fold(cd)
+    (snap,) = L.list_snapshots(cd)
+    ops = [json.loads(x) for x in snap.read_text().splitlines()]
+    for o in ops:
+        (o.get("payload") or {}).pop("handoff_covers", None)          # as an older codoc wrote it
+    snap.write_text("".join(json.dumps(o) + "\n" for o in ops))
+    ws = Workspace(cd)
+    end = list(ws.store.blocks["p1"].text().last_live_ref())
+    ws.submit([{"kind": K.TEXT_DELETE, "target": {"bid": "p1", "path": "text"}, "payload": {"from": end, "to": end}}], actor="human:local")
+    assert [(c.stage, c.text) for c in removals(ws.store, "h1")] == [("unsent", "R")]
+    ws.close()
