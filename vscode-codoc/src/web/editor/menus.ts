@@ -1,16 +1,5 @@
-/**
- * menus.ts: the `/` block menu, the `@` citation picker, and the link field.
- *
- * The menus are one popup: a trigger character typed into a textblock opens a
- * list under the caret, the characters typed after it filter the list, and
- * Enter picks. A pick is a command (commands.ts) or, for `@`, a replace of the
- * typed `@query` by a cite-marked label, which the recorder reads; the menu
- * decides nothing about ops.
- *
- * The link field (Mod-K) is an input over the selection. Enter puts a link on
- * the selected words, or takes it off when the field is empty; the mark change
- * is an ordinary transaction, so the recorder sends it.
- */
+// The `/` block menu, the `@` citation picker and the Mod-K link field. A pick is a command
+// (commands.ts) or an ordinary transaction the recorder reads; nothing here builds ops.
 import { TextSelection, type EditorState } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 
@@ -19,11 +8,9 @@ import { deleteFeature, insertSource, setKind, type Env, type Gesture } from './
 
 interface MenuItem { label: string; detail?: string; run: () => void }
 
-export interface Trigger { kind: '/' | '@'; from: number; query: string }
+interface Trigger { kind: '/' | '@'; from: number; query: string }
 
-/** The trigger the text before the caret spells, if any. `/` only counts at
- *  the start of a block (a slash mid-sentence is prose), and neither counts
- *  in a source block. */
+/** The trigger before the caret: `/` only at a block's start, neither in a source block. */
 export function triggerAt(state: EditorState): Trigger | null {
     const { $from, empty } = state.selection;
     if (!empty || $from.depth !== 1 || $from.parent.type.spec.code) return null;
@@ -35,7 +22,7 @@ export function triggerAt(state: EditorState): Trigger | null {
     return null;
 }
 
-/** Code the tree already cites or binds, filtered by the query; nearest names first. */
+/** Bound symbols matching the query, nearest names first. */
 export function citeItems(bindings: Projection['bindings'], query: string, limit = 8): Array<{ symbol: string; label: string }> {
     const q = query.toLowerCase();
     const seen = new Set<string>();
@@ -67,7 +54,7 @@ export class Menus {
 
     get open(): boolean { return !this.el.hidden; }
 
-    /** Called after every transaction: open, filter or close. */
+    /** After every transaction: open, filter or close. */
     update(): void {
         const t = triggerAt(this.view.state);
         if (!t) { this.close(); return; }
@@ -75,14 +62,10 @@ export class Menus {
         if (!this.items.length) { this.close(); return; }
         this.index = Math.min(this.index, this.items.length - 1);
         this.render();
-        const c = this.view.coordsAtPos(this.view.state.selection.from);
-        const box = this.el.offsetParent?.getBoundingClientRect() ?? { left: 0, top: 0 };
-        this.el.style.left = `${c.left - box.left}px`;
-        this.el.style.top = `${c.bottom - box.top + 4}px`;
+        placeUnder(this.el, this.view, this.view.state.selection.from);
         this.el.hidden = false;
     }
 
-    /** Arrow keys, Enter and Escape while open. */
     handleKeyDown(ev: KeyboardEvent): boolean {
         if (!this.open) return false;
         if (ev.key === 'ArrowDown') { this.index = (this.index + 1) % this.items.length; this.render(); return true; }
@@ -140,7 +123,7 @@ export class Menus {
             run: () => {
                 const { state } = this.view;
                 const to = state.selection.from;
-                // A symbol's name, set as code: a cite alone reads as prose.
+                // Set as code too: a cite alone reads as prose.
                 const mark = state.schema.marks.cite.create({ symbol: c.symbol }), code = state.schema.marks.code.create();
                 let tr = state.tr.replaceWith(t.from, to, state.schema.text(c.label, [mark, code]));
                 tr = tr.setSelection(TextSelection.create(tr.doc, t.from + c.label.length)).removeStoredMark(mark).removeStoredMark(code);
@@ -150,8 +133,6 @@ export class Menus {
     }
 }
 
-/** The link field. `show` opens it over a selection, prefilled with the link
- *  the selection already has. */
 export class LinkInput {
     private readonly el: HTMLElement;
     private readonly input: HTMLInputElement;
@@ -173,17 +154,14 @@ export class LinkInput {
         this.input.addEventListener('blur', () => { this.el.hidden = true; });
     }
 
-    /** Open over the selection. False when nothing is selected. */
+    /** Open over the selection, prefilled with its link; false when nothing is selected. */
     show(): boolean {
         const { from, to, empty } = this.view.state.selection;
         if (empty) return false;
         const type = this.view.state.schema.marks.link;
         let href = '';
         this.view.state.doc.nodesBetween(from, to, n => { href ||= (type.isInSet(n.marks)?.attrs.href as string | undefined) ?? ''; });
-        const c = this.view.coordsAtPos(from);
-        const box = this.el.offsetParent?.getBoundingClientRect() ?? { left: 0, top: 0 };
-        this.el.style.left = `${c.left - box.left}px`;
-        this.el.style.top = `${c.bottom - box.top + 4}px`;
+        placeUnder(this.el, this.view, from);
         this.el.hidden = false;
         this.input.value = href;
         this.input.focus();
@@ -191,7 +169,7 @@ export class LinkInput {
         return true;
     }
 
-    /** Put a link to `raw` on the selected words, or take the link off when it is empty. */
+    /** Link the selected words to `raw`, or unlink them when it is empty. */
     apply(raw: string): void {
         const { state } = this.view;
         const { from, to, empty } = state.selection;
@@ -209,4 +187,11 @@ export class LinkInput {
         this.el.hidden = true;
         this.view.focus();
     }
+}
+
+function placeUnder(el: HTMLElement, view: EditorView, pos: number): void {
+    const c = view.coordsAtPos(pos);
+    const box = el.offsetParent?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    el.style.left = `${c.left - box.left}px`;
+    el.style.top = `${c.bottom - box.top + 4}px`;
 }

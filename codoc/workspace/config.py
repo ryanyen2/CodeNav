@@ -1,16 +1,5 @@
-"""``.codoc/config.json``: the workspace settings every clone must agree on.
-
-Tracked in git, unlike the rest of ``.codoc/``. It holds ``doc_language`` (the
-language the tree is authored in, see ``codoc.doclang``), ``roles`` (actor →
-role, see ``codoc.workspace.roles``) and ``index_exclude`` (files the index
-skips, read by ``codoc.index.app``).
-
-A file that is there but does not parse (a merge conflict, a trailing comma)
-is left exactly as it is: readers take the defaults and writers refuse
-(``ConfigUnreadable``). Writing over it would replace every setting it holds,
-and moving it aside, as ``layout.read_json`` does with a control file, would
-delete a tracked file and keep only one side of the conflict.
-"""
+"""``.codoc/config.json``: the tracked settings every clone must agree on
+(``doc_language``, ``roles``, ``index_exclude``)."""
 from __future__ import annotations
 
 import json
@@ -20,8 +9,7 @@ from codoc.workspace.layout import CONFIG, atomic_write
 
 
 class ConfigUnreadable(ValueError):
-    """``config.json`` is there but is not a JSON object, so no setting can be
-    written into it until a person fixes it."""
+    """``config.json`` exists but is not a JSON object; nothing is written into it until a person fixes it."""
 
 
 def config_path(codoc_dir: str | Path) -> Path:
@@ -46,16 +34,16 @@ def _load(codoc_dir: str | Path) -> dict | None:
 
 
 def read_config(codoc_dir: str | Path) -> dict:
-    """The workspace config, or ``{}`` when absent or unreadable. Never raises:
-    the daemon and the Claude Code hook read this on every pass, and a
-    hand-mangled file must degrade to defaults."""
+    """The config, ``{}`` when absent or unreadable. Never raises: the daemon and hooks read it every pass."""
     return _load(codoc_dir) or {}
 
 
 def write_config(codoc_dir: str | Path, **updates) -> dict:
-    """Merge ``updates`` into the workspace config and write it. A merge, so a
-    setting another writer added is kept. Raises ``ConfigUnreadable`` when the
-    file is there but does not parse, and writes nothing."""
+    """Merge ``updates`` into the config and write it.
+
+    An unparseable file (a merge conflict) raises ``ConfigUnreadable`` and is left as it is: overwriting it
+    would drop every setting, and quarantining it (``layout.read_json``) would delete a tracked file.
+    """
     cfg = _load(codoc_dir)
     if cfg is None:
         raise ConfigUnreadable(f"{config_path(codoc_dir)} is not a JSON object (a merge conflict?); "

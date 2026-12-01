@@ -1,19 +1,6 @@
 /**
- * provision.ts: installs the codoc Python core and remembers where it landed.
- *
- * `ensureUv` finds `uv` on PATH or runs its standalone installer.
- * `provisionCodoc` installs Python 3.11 and the wheel shipped in `bundled/`
- * into an isolated `uv tool` environment, then asks uv where the `codoc`
- * script is and caches that path in global state. `cachedCodoc` reads the
- * cache, and answers undefined when the cached file is gone. (`codoc
- * install-hooks` finds `codoc-mcp` beside the interpreter it runs under.)
- *
- * The `codoc.serverPath` setting replaces the installed `codoc` with another
- * binary, for developing the Python side against this extension.
- *
- * Both entry points refuse an untrusted workspace. Child processes are spawned
- * from argument vectors; the one shell command is uv's installer, a constant.
- * The pure parts are in setup/paths.ts.
+ * Installs the codoc Python core with uv and caches where `codoc` landed. Refuses an untrusted
+ * workspace; the one shell command is uv's constant installer. `codoc.serverPath` overrides the binary.
  */
 import * as vscode from 'vscode';
 import * as cp from 'node:child_process';
@@ -22,14 +9,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { output } from '../output';
-import {
-    CODOC_PYTHON_VERSION,
-    codocPath, findBundledWheel, shouldReresolve, uvInstalledPath,
-    uvInstallerCommand, uvPythonInstallArgs, uvToolDirBinArgs, uvToolInstallArgs,
-    uvVersionArgs,
-} from './paths';
+import { CODOC_PYTHON_VERSION, codocPath, findBundledWheel, uvInstalledPath, uvInstallerCommand, uvToolInstallArgs } from './paths';
 
-/** The global-state key for the cached `codoc` path. */
+/** Global-state key for the cached `codoc` path. */
 const KEY_CODOC = 'codoc.exec.codoc';
 
 export class WorkspaceUntrustedError extends Error {
@@ -39,7 +21,6 @@ export class WorkspaceUntrustedError extends Error {
     }
 }
 
-/** The person cancelled a provisioning step. */
 export class ProvisionCancelledError extends Error {
     constructor() {
         super('codoc setup was cancelled.');
@@ -52,9 +33,7 @@ interface RunResult {
     stdout: string;
 }
 
-/** Run a command, copying its output to the channel. `UV_NO_MODIFY_PATH` keeps
- *  uv from editing the person's shell profile. Cancelling kills the child and
- *  rejects with `ProvisionCancelledError`. */
+/** Run a command, logging its output. `UV_NO_MODIFY_PATH` keeps uv out of shell profiles; cancelling kills the child. */
 function run(command: string, args: readonly string[], opts: { shell?: boolean; token?: vscode.CancellationToken } = {}): Promise<RunResult> {
     const log = output();
     log.appendLine(`$ ${command} ${args.join(' ')}`);
@@ -92,13 +71,12 @@ function assertTrusted(): void {
     if (!vscode.workspace.isTrusted) throw new WorkspaceUntrustedError();
 }
 
-/** A usable `uv`: the one on PATH, or the one the standalone installer puts
- *  in `~/.local/bin`. */
-export async function ensureUv(token?: vscode.CancellationToken): Promise<string> {
+/** `uv` on PATH, or the one the standalone installer puts in `~/.local/bin`. */
+export async function ensureUv(): Promise<string> {
     assertTrusted();
     const log = output();
     try {
-        const probe = await run('uv', uvVersionArgs(), { token });
+        const probe = await run('uv', ['--version']);
         if (probe.code === 0) {
             log.appendLine(`uv present: ${probe.stdout.trim()}`);
             return 'uv';
@@ -109,7 +87,7 @@ export async function ensureUv(token?: vscode.CancellationToken): Promise<string
 
     log.appendLine('uv not found; running the standalone installer');
     const installer = uvInstallerCommand(process.platform);
-    const res = await run(installer.command, installer.args, { shell: installer.shell, token });
+    const res = await run(installer.command, installer.args, { shell: installer.shell });
     if (res.code !== 0) {
         throw new Error(`uv standalone installer failed (exit ${res.code}). See the codoc output channel.`);
     }
@@ -132,8 +110,7 @@ function bundledWheelPath(context: vscode.ExtensionContext): string {
     return path.join(dir, findBundledWheel(listing));
 }
 
-/** Install Python and the bundled wheel under a cancellable progress
- *  notification, and return the path of the installed `codoc`. */
+/** Install Python and the bundled wheel, cancellably; returns the installed `codoc`. */
 export async function provisionCodoc(context: vscode.ExtensionContext, uvPath: string): Promise<string> {
     assertTrusted();
     const wheel = bundledWheelPath(context);
@@ -141,7 +118,7 @@ export async function provisionCodoc(context: vscode.ExtensionContext, uvPath: s
         { location: vscode.ProgressLocation.Notification, title: 'Setting up codoc', cancellable: true },
         async (progress, token): Promise<string> => {
             progress.report({ message: `installing Python ${CODOC_PYTHON_VERSION}…` });
-            const py = await run(uvPath, uvPythonInstallArgs(), { token });
+            const py = await run(uvPath, ['python', 'install', CODOC_PYTHON_VERSION], { token });
             if (py.code !== 0) {
                 throw new Error(`uv python install failed (exit ${py.code}). See the codoc output channel.`);
             }
@@ -158,7 +135,7 @@ export async function provisionCodoc(context: vscode.ExtensionContext, uvPath: s
 
 /** Ask uv where the `codoc` script is and cache the answer. */
 async function resolvePath(context: vscode.ExtensionContext, uvPath: string, token: vscode.CancellationToken): Promise<string> {
-    const res = await run(uvPath, uvToolDirBinArgs(), { token });
+    const res = await run(uvPath, ['tool', 'dir', '--bin'], { token });
     if (res.code !== 0) {
         throw new Error(`uv tool dir --bin failed (exit ${res.code}). See the codoc output channel.`);
     }
@@ -168,15 +145,14 @@ async function resolvePath(context: vscode.ExtensionContext, uvPath: string, tok
     return withServerPath(codoc);
 }
 
-/** The cached `codoc` path, or undefined when it is uncached or no longer on
- *  disk, which means setup has to run. */
+/** The cached `codoc`, or undefined when it is uncached or gone and setup has to run. */
 export function cachedCodoc(context: vscode.ExtensionContext): string | undefined {
     const codoc = context.globalState.get<string>(KEY_CODOC);
-    if (shouldReresolve(codoc, !!codoc && fs.existsSync(codoc))) return undefined;
-    return withServerPath(codoc!);
+    if (!codoc?.trim() || !fs.existsSync(codoc)) return undefined;
+    return withServerPath(codoc);
 }
 
-/** Apply the `codoc.serverPath` setting: when set, it is the `codoc` to run. */
+/** The `codoc.serverPath` setting, when set, replaces the installed `codoc`. */
 function withServerPath(codoc: string): string {
     return vscode.workspace.getConfiguration('codoc').get<string>('serverPath')?.trim() || codoc;
 }

@@ -1,42 +1,7 @@
-"""Content → op bodies. The one place a diff decides anything.
+"""Content -> op bodies: the one place a diff decides anything (docs/model.md, Content as ops).
 
-A person types ops. A model, a translator or an agent hands in content, and it
-becomes ops here, two ways:
-
-- ``block_bodies(specs)``: new blocks. Nothing to diff; each field is inserted whole.
-- ``ingest(text, new_md)``: new text for one existing Text field, under these rules:
-
-1. The caller states the text it was shown (``base_text``). It must equal the
-   field's current live text; otherwise the call is refused as ``stale_base``
-   and the caller re-reads. (The substrate records the frontier the call ran
-   at on every op it mints.)
-2. Text is NFC. A paragraph break inside the new text is refused: the caller
-   addresses blocks, not descriptions (the LLM prompt is block-keyed).
-3. Tokens are script-aware: words, punctuation runs and whitespace runs for
-   spaced scripts, one character per token for unspaced ones. The diff is a
-   longest-common-subsequence over tokens in which whitespace never anchors a
-   match on its own (it survives only beside a surviving word), so a rewritten
-   sentence is one hunk, an appended word re-authors nothing, and a changed
-   comma leaves the word before it with its author. Each hunk is one
-   ``text.delete`` over the base characters it drops and one ``text.insert``
-   anchored after the last surviving base character before it (or START).
-4. Marks survive by identity and the result is a fixed point: after the ops
-   apply, ``markdown(field) == new_md``. An existing mark whose surviving
-   characters the new text still marks the same way is kept; where the new
-   extent differs, the mark is widened by an ``on`` over the new span (bold
-   merges; a link or cite displaces and the inverse restores) and shrunk by an
-   ``off`` over the surviving characters the new text does not mark. A bold
-   whose end an insert lands on would grow over the insert (I2's one growing
-   kind), and any mark swallows an insert anchored inside it; when the new
-   text does not mark those words, an ``off`` over them follows the insert. A
-   loop or translator call that would remove a human-placed bold, link or cite
-   from every character it covers refuses the block when it writes the trunk
-   (``trunk=True``); under a plan the person decides, so nothing is refused.
-5. The result carries ``deleted_fraction``; the caller's gate decides trunk or
-   plan from it before minting.
-
-Pure: this module mints no ids and applies nothing. It returns op *bodies* in
-order plus a decision; the substrate mints ids and applies them as one batch.
+``block_bodies`` adds new blocks whole; ``ingest`` diffs new text for one field against
+the base the caller was shown. Pure: mints no op ids and applies nothing.
 """
 from __future__ import annotations
 
@@ -50,17 +15,16 @@ from codoc.calculus.doc import BUILTIN, LAYOUT_KEY, Layout, is_source_field, lay
 from codoc.calculus.ids import REWRITERS, START, CharRef, actor_kind, is_human, new_block_id
 from codoc.calculus.inline_md import parse
 from codoc.calculus.scripts import PER_CHARACTER, script_of
-from codoc.calculus.text import BOLD, CITE, CODE, GROWS_AFTER, LINK, Mark, Text, nfc
+from codoc.calculus.text import BOLD, CITE, CODE, GROWS_AFTER, LINK, SUGGEST_DEL, Mark, Text, nfc
 
 VISIBLE_MARKS = frozenset({BOLD, CODE, LINK, CITE})     # the kinds Markdown can express
-PENDING = "$ins"                                        # ["$ins", i, k]: char k of the batch's i-th text.insert
+PENDING = "$ins"                                        # ["$ins", i, k]: char k of the batch's i-th insert
 
 
 @dataclass
 class Ingest:
-    bodies: list[dict] = field(default_factory=list)   # {kind, target, payload}, in apply order
+    bodies: list[dict] = field(default_factory=list)   # in apply order
     deleted_fraction: float = 0.0
-    inserted: int = 0
     deleted: int = 0
     refused: str | None = None
 
@@ -70,11 +34,8 @@ class Ingest:
 
 
 def tokenize(text: str) -> list[str]:
-    """Lossless script-aware tokens: ``"".join(tokenize(t)) == t``. Words,
-    punctuation runs and whitespace runs are separate tokens; each character
-    of a script ``scripts.PER_CHARACTER`` names (Han, Kana, Hangul, Thai, Lao,
-    Khmer, Myanmar) is its own token, so a rewrite of one character does not
-    re-author a sentence."""
+    """Lossless tokens: words, punctuation runs, whitespace runs, and one per character
+    of an unspaced script, so rewriting one character does not re-author a sentence."""
     out: list[str] = []
     for m in re.finditer(r"\s+|\w+|[^\w\s]+", text):
         tok = m.group(0)
@@ -91,13 +52,9 @@ def _unspaced(word: str) -> bool:
 
 def ingest(text: Text, *, bid: str, path: str, base_text: str, new_md: str, actor: str,
            trunk: bool = True, multiline: bool = False, raw: bool = False) -> Ingest:
-    """Compute the ops that turn ``text`` (live: ``base_text``) into the prose
-    and marks of ``new_md``. See the module docstring for the rules.
-
-    ``trunk``: the ops will land on the trunk, so the human-mark refusal applies.
-    ``multiline``: newlines are content (a kind's field); prose refuses them.
-    ``raw``: ``new_md`` is taken as written, not parsed as inline Markdown (a
-    table's rows, a diagram's or a snippet's source)."""
+    """The ops that turn ``text`` into ``new_md`` (a fixed point). ``trunk``: the
+    human-mark refusal applies. ``multiline``: newlines are content. ``raw``: not
+    parsed as inline Markdown."""
     res = Ingest()
     new_plain, new_spans = (nfc(new_md), []) if raw else parse(nfc(new_md))
     if "\n" in new_plain and not multiline:
@@ -111,7 +68,7 @@ def ingest(text: Text, *, bid: str, path: str, base_text: str, new_md: str, acto
     a, b = tokenize(live), tokenize(new_plain)
     sm = SequenceMatcher(str.isspace, a, b, autojunk=False)
     a_off, b_off = _offsets(a), _offsets(b)
-    survivors: dict[int, CharRef] = {}                    # new offset → base char that survives there
+    survivors: dict[int, CharRef] = {}                    # new offset -> the base char there
     deletes: list[tuple[CharRef, CharRef]] = []
     inserts: list[tuple[CharRef | str, int, int]] = []    # (anchor, new_start, new_end)
     last_survivor: CharRef | str = START
@@ -128,11 +85,8 @@ def ingest(text: Text, *, bid: str, path: str, base_text: str, new_md: str, acto
             inserts.append((last_survivor, b_off[j1], b_off[j2 - 1] + len(b[j2 - 1])))
     index = {r: i for i, r in enumerate(refs)}
     res.deleted = sum(index[e] - index[s] + 1 for s, e in deletes)
-    res.inserted = sum(e - s for _, s, e in inserts)
     res.deleted_fraction = (res.deleted / len(live)) if live else 0.0
 
-    # Marks: where each existing mark's surviving characters sit in the new
-    # text, and which new offsets each kind of span covers.
     to_new = {r: o for o, r in survivors.items()}
     cover: dict[tuple, set[int]] = {}
     for sp in new_spans:
@@ -166,17 +120,16 @@ def ingest(text: Text, *, bid: str, path: str, base_text: str, new_md: str, acto
         covered = cover.get(_key(m.kind, m.attrs), set())
         for lo, hi in _runs(o for o in offs if o not in covered):
             mark(m.kind, m.attrs, list(survivors[lo]), list(survivors[hi]), False)
-    # An insert anchored inside a mark (in sequence order, dead characters
-    # included) or at the end of a growing one is covered by that mark once it
-    # lands: take the mark off the inserted words the new text does not mark.
+    # An insert landing inside a mark (or at a growing one's end) is covered by it: take
+    # the mark off the inserted words the new text does not mark.
     for idx, (anchor, s, e) in enumerate(inserts):
         for m, _ in existing:
             if anchor == START or not _swallows(text, m, anchor):
                 continue
             covered = cover.get(_key(m.kind, m.attrs), set())
             for lo, hi in _runs(o for o in range(s, e) if o not in covered):
-                mark(m.kind, m.attrs, ["$ins", idx, lo - s], ["$ins", idx, hi - s], False)
-    # Widen or mint: every new span not already wholly under a same mark.
+                mark(m.kind, m.attrs, [PENDING, idx, lo - s], [PENDING, idx, hi - s], False)
+    # Widen or mint every new span not already wholly under a same mark.
     for sp in new_spans:
         if sp.end <= sp.start:
             continue
@@ -192,16 +145,14 @@ def _key(kind: str, attrs: dict) -> tuple:
 
 
 def _swallows(text: Text, m: Mark, anchor: CharRef) -> bool:
-    """Would a segment inserted right after ``anchor`` sit under ``m``? Yes
-    when the anchor is inside the mark's range in sequence order (its end
-    character may be dead), or is the end of a mark that grows after."""
+    """Would an insert after ``anchor`` sit under ``m`` (dead characters included)?"""
     a = text.locate(anchor)
     lo, hi = text.locate(m.start), text.locate(m.end)
     return lo <= a < hi or (m.kind in GROWS_AFTER and a == hi)
 
 
 def _runs(offsets) -> list[tuple[int, int]]:
-    """Maximal runs of consecutive integers, as inclusive ``(lo, hi)`` pairs."""
+    """Maximal runs of consecutive integers, as inclusive pairs."""
     out: list[tuple[int, int]] = []
     for o in sorted(offsets):
         if out and out[-1][1] + 1 == o:
@@ -220,25 +171,18 @@ def _offsets(tokens: list[str]) -> list[int]:
 
 
 def _ref_for(offset: int, survivors: dict[int, CharRef], inserts: list[tuple[CharRef | str, int, int]]) -> list:
-    """A new-text offset as a wire anchor: the surviving base character, or the
-    insert that minted it as ``["$ins", index, k]`` (every new offset is one or
-    the other by construction of the opcodes)."""
+    """A new-text offset as a wire anchor: a survivor, or ``["$ins", index, k]``."""
     if offset in survivors:
         return list(survivors[offset])
     for idx, (_, s, e) in enumerate(inserts):
         if s <= offset < e:
-            return ["$ins", idx, offset - s]
+            return [PENDING, idx, offset - s]
     raise AssertionError(f"offset {offset} maps to neither a survivor nor an insert")
 
 
 def block_bodies(specs: list[BlockSpec], *, after: str, keep_ids: bool = False) -> tuple[list[dict], list[str]]:
-    """Op bodies that add ``specs`` as new blocks after ``after``, in order,
-    and the block ids they use (a spec's own id when ``keep_ids``, else fresh).
-
-    A new block has no base text, so nothing is diffed: each Text field is one
-    ``text.insert`` and its marks are ``text.mark`` over ``["$ins", i, k]``, the
-    k-th character of the i-th insert in the returned list. Submit the list
-    as one batch and unchanged; ``$ins`` counts inserts from its start."""
+    """Bodies adding ``specs`` after ``after``, and the block ids used. Marks anchor on
+    ``["$ins", i, k]`` counted from the list's start: submit it as one batch, unchanged."""
     bodies: list[dict] = []
     ids: list[str] = []
     inserts = 0
@@ -246,7 +190,6 @@ def block_bodies(specs: list[BlockSpec], *, after: str, keep_ids: bool = False) 
         bid = spec.id if keep_ids and spec.id else new_block_id()
         layout = _spec_layout(spec)
         fields = layout.text
-        # The fields below are split by the layout, so the block records it too.
         payload: dict = {"kind": spec.kind, "after": after, **layout_entry(spec.kind, layout)}
         if spec.level:
             payload["level"] = spec.level
@@ -274,8 +217,7 @@ def block_bodies(specs: list[BlockSpec], *, after: str, keep_ids: bool = False) 
 
 
 def _spec_layout(spec: BlockSpec) -> Layout:
-    """A copied block keeps the layout its fence carries; a fence without one
-    (typed, or from an older export) takes this process's for the kind."""
+    """The fence's layout, else this process's for the kind."""
     if spec.kind not in BUILTIN and LAYOUT_KEY in spec.content:
         try:
             return Layout.from_json(spec.content[LAYOUT_KEY])
@@ -285,8 +227,7 @@ def _spec_layout(spec: BlockSpec) -> Layout:
 
 
 def concat_bodies(first: list[dict], more: list[dict]) -> list[dict]:
-    """``first + more`` as one batch: the ``$ins`` anchors in ``more`` are
-    shifted past the inserts ``first`` already holds."""
+    """``first + more`` as one batch, ``more``'s ``$ins`` anchors shifted."""
     shift = sum(1 for b in first if b["kind"] == K.TEXT_INSERT)
     if not shift:
         return first + more
@@ -302,8 +243,7 @@ def concat_bodies(first: list[dict], more: list[dict]) -> list[dict]:
 
 
 def strike_bodies(store, bids: list[str], pid: str) -> list[dict]:
-    """Propose, under plan ``pid``, removing every word of these blocks: one
-    ``suggest_del`` mark over each non-empty Text field."""
+    """A ``suggest_del`` under ``pid`` over each non-empty Text field of ``bids``."""
     bodies = []
     for bid in bids:
         b = store.blocks[bid]
@@ -311,21 +251,19 @@ def strike_bodies(store, bids: list[str], pid: str) -> list[dict]:
             t = b.text(f)
             if t.live_len():
                 bodies.append({"kind": K.TEXT_MARK, "target": {"bid": bid, "path": f},
-                               "payload": {"kind": "suggest_del", "attrs": {"plan": pid}, "on": True,
+                               "payload": {"kind": SUGGEST_DEL, "attrs": {"plan": pid}, "on": True,
                                            "start": list(t.ref_at(0)), "end": list(t.last_live_ref())}})
     return bodies
 
 
 def as_plan_bodies(bodies: list[dict], plan: str) -> list[dict]:
-    """A plan proposes; it never kills. Every ``text.delete`` an ingest produced
-    becomes a ``suggest_del`` mark tagged with the plan, so the words stay live
-    and struck until a verdict."""
+    """Each ``text.delete`` becomes a ``suggest_del``: a plan proposes, never kills."""
     out = []
     for b in bodies:
         if b["kind"] == K.TEXT_DELETE:
             p = b["payload"]
             out.append({"kind": K.TEXT_MARK, "target": b["target"],
-                        "payload": {"kind": "suggest_del", "attrs": {"plan": plan},
+                        "payload": {"kind": SUGGEST_DEL, "attrs": {"plan": plan},
                                     "start": p["from"], "end": p["to"], "on": True}})
         else:
             out.append(b)
@@ -333,9 +271,8 @@ def as_plan_bodies(bodies: list[dict], plan: str) -> list[dict]:
 
 
 def resolve_pending_refs(payload: dict, insert_ids: list[str], *, as_ref=lambda op_id, k: [op_id, k]) -> None:
-    """Replace each ``["$ins", i, k]`` anchor in ``payload`` once the batch's
-    i-th insert is known as ``insert_ids[i]``. Mutates ``payload``. An index
-    past the inserts seen so far is left as is and fails as an unknown anchor."""
+    """Resolve ``["$ins", i, k]`` anchors in place; an index past ``insert_ids`` is left
+    to fail as an unknown anchor."""
     for key in K.ANCHOR_KEYS:
         v = payload.get(key)
         if isinstance(v, list) and len(v) == 3 and v[0] == PENDING and isinstance(v[1], int) and 0 <= v[1] < len(insert_ids):

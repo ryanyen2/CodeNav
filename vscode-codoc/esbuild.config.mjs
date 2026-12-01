@@ -7,14 +7,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const watch = process.argv.includes('--watch');
 
 const bundles = [
-    // The extension host: Node, CommonJS, `vscode` provided by VS Code.
+    // The extension host; VS Code provides `vscode`.
     { entryPoints: [join(here, 'src', 'extension.ts')], outfile: join(here, 'dist', 'extension.js'),
       format: 'cjs', platform: 'node', external: ['vscode'] },
-    // The editor page. Its `import './app.css'` is emitted beside it as
-    // dist/webview/app.css. The webview loads both, and so does the hub.
+    // The editor page; its CSS import is emitted as dist/webview/app.css.
     { entryPoints: [join(here, 'src', 'web', 'editor', 'app.ts')], outfile: join(here, 'dist', 'webview', 'app.js'),
       format: 'iife', platform: 'browser', loader: { '.woff2': 'file' }, assetNames: 'fonts/[name]' },
-    // The page's host connection on the hub, which the hub loads before app.js.
+    // The hub's host shim, loaded before app.js.
     { entryPoints: [join(here, 'src', 'web', 'hub.ts')], outfile: join(here, 'dist', 'webview', 'hub.js'),
       format: 'iife', platform: 'browser' },
 ];

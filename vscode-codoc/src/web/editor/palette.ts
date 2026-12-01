@@ -1,9 +1,4 @@
-/**
- * palette.ts: ⌘K with nothing selected. One field over everything the page
- * can do and every feature in the tree: type to narrow, the arrows to move,
- * Enter to run, Escape to leave. The bar keeps only what can be done now and
- * the rest sits in ⋯; this is where all of it can be found by name.
- */
+// The palette (⌘⇧O): one field over every action and every feature; type to narrow, Enter to run.
 
 export interface Entry {
     label: string;
@@ -46,8 +41,6 @@ export class Palette {
         this.input.addEventListener('blur', () => window.setTimeout(() => { if (!this.el.contains(document.activeElement)) this.close(); }, 0));
     }
 
-    get open(): boolean { return !this.el.hidden; }
-
     show(entries: () => Entry[]): void {
         this.entries = entries;
         this.input.value = '';
@@ -72,15 +65,13 @@ export class Palette {
         this.render(false);
     }
 
-    /** Close first, which gives the document its focus back, then run: an
-     *  entry that moves focus elsewhere (Find, the filter) still can. */
+    /** Close (returning focus) before running, so an entry that moves focus elsewhere keeps it. */
     private pick(e: Entry | undefined): void {
         if (!e) return;
         this.close();
         e.run();
     }
 
-    /** The entries whose label holds every word typed, in their order of listing. */
     private render(filter = true): void {
         if (filter) {
             const words = this.input.value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -98,7 +89,6 @@ export class Palette {
                 row.append(d);
             }
             row.addEventListener('mousedown', ev => { ev.preventDefault(); this.pick(e); });
-            // The pointer moves the one selected row, so only one row is ever filled.
             row.addEventListener('mousemove', () => { if (this.index !== i) { this.index = i; this.render(false); } });
             return row;
         }));

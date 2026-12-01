@@ -1,22 +1,6 @@
-"""What codoc reads as code: the cocoindex app that indexes a source tree,
-and the one reader of code on disk that a hand-off's evidence is read by.
-
-The app (:func:`make_app`, run by :mod:`codoc.index.runner`) walks a source
-directory, extracts AST chunks with the ``codoc.index.lang`` adapters, hashes
-each one (``tree_walk``), and writes the rows to the LanceDB table in
-``.codoc/lancedb``. A re-run re-processes only files whose content changed,
-and a killed run resumes: cocoindex keeps per-file memo state in
-``.codoc/cocoindex.db``.
-
-The reader answers for a file before the index has caught up with an edit,
-by the same rules: ``canonical_file`` names it as the walk names it,
-``why_not_indexed`` says whether the walk reads it (the daemon asks this of
-every changed file), and ``code_on_disk`` hashes its chunks as the app does
-(``file_chunks``).
-
-A file whose parse has errors and has lost a definition that the parse still
-declares keeps the chunks the index had for it (``_hidden_by_a_syntax_error``).
-"""
+"""What codoc reads as code: the cocoindex app that indexes a source tree into ``.codoc/lancedb``, and
+the same rules applied to one file on disk before the index catches up (``canonical_file``,
+``why_not_indexed``, ``code_on_disk``)."""
 from __future__ import annotations
 
 import codecs
@@ -36,8 +20,6 @@ from codoc.index.reader import ChunkRow, _lance_path, read_all_chunks
 from codoc.index.schema import LANCE_DB, LANCE_TABLE_NAME, CodeChunk
 from codoc.index.tree_walk import walk as tree_walk
 
-# Every extension the tree-sitter adapters understand, so the walk never skips
-# a file codoc can parse.
 _INCLUDED_PATTERNS = [f"**/*{ext}" for ext in EXTENSIONS]
 _EXCLUDED_PATTERNS = [
     # Never source, at any depth.
@@ -50,9 +32,7 @@ _EXCLUDED_PATTERNS = [
     "**/site-packages/**",
     "**/node_modules/**",
     "**/bower_components/**",
-    # Dot-directories, environments, build output and vendored code, at the root
-    # only: a package may be named `env` or `build`. A project's .gitignore
-    # excludes the nested ones it ignores.
+    # At the root only: a package may be named `env` or `build`.
     ".*/**",                 # .git, .tox, .mypy_cache, …
     "env/**",
     "build/**",
@@ -67,23 +47,19 @@ _EXCLUDED_PATTERNS = [
     "**/*.min.ts",
 ]
 
-# `index_exclude` in `.codoc/config.json`, as .gitignore lines, when the file
-# sets none. Tests, docs and examples are code, but a tree of what the product
-# does has no feature for them, and every indexed file costs a bootstrap call.
+# `index_exclude` when config.json sets none: a tree of what the product does has no feature for tests,
+# docs or examples, and every indexed file costs a bootstrap call.
 DEFAULT_INDEX_EXCLUDE = ["test/", "tests/", "__tests__/", "*.test.*", "*.spec.*",
                          "test_*.py", "*_test.py", "conftest.py", "docs/", "examples/"]
 
-# Files above this many bytes are skipped: minified bundles, generated blobs, and
-# vendored single-file libs are not authored intent, and parsing a 10 MB file
-# stalls the pass and bloats the index.
+# Larger files are bundles, generated or vendored, not authored intent, and stall the pass.
 _MAX_FILE_BYTES = 1_500_000
 
 _EXCLUDED_BY_CONFIG = "index_exclude in .codoc/config.json, or the root .gitignore, covers it"
 
 
 def _configured_excludes(sourcedir: pathlib.Path) -> list[str]:
-    """The root ``.gitignore`` and ``index_exclude`` in ``.codoc/config.json``
-    (``DEFAULT_INDEX_EXCLUDE`` when it sets none), as exclude patterns."""
+    """The root ``.gitignore`` and ``index_exclude`` (or ``DEFAULT_INDEX_EXCLUDE``) as exclude patterns."""
     try:
         gitignore = (sourcedir / ".gitignore").read_text(encoding="utf-8", errors="ignore").splitlines()
     except OSError:
@@ -98,11 +74,8 @@ def _configured_excludes(sourcedir: pathlib.Path) -> list[str]:
 
 
 def _ignore_patterns(lines: list[str]) -> list[str]:
-    """.gitignore lines as exclude patterns.
-
-    Only the common case is read: a name or a glob, anchored with ``/`` or not.
-    Negations, comments, the catch-all ``*`` and ``**`` lines, and unanchored
-    nested paths are skipped, so the result only ever excludes more."""
+    """.gitignore lines as exclude patterns: names and globs only. Negations, comments, the catch-alls
+    ``*``/``**`` (the whole repo) and unanchored nested paths (left to git) are skipped."""
     patterns: list[str] = []
     for raw in lines:
         line = raw.strip()
@@ -110,11 +83,11 @@ def _ignore_patterns(lines: list[str]) -> list[str]:
             continue
         line = line.rstrip("/")
         if line in ("", "*", "**", ".", "/"):
-            continue  # too broad: would exclude the whole repo
+            continue
         anchored = line.startswith("/")
         body = line.lstrip("/")
         if "/" in body and not anchored:
-            continue  # a specific nested path: leave to git; avoid over-excluding
+            continue
         prefix = "" if anchored else "**/"
         patterns.append(f"{prefix}{body}/**")
         patterns.append(f"{prefix}{body}")
@@ -128,13 +101,11 @@ def _repo_relative(file_path: pathlib.Path, sourcedir: pathlib.Path) -> str:
         return file_path.as_posix()
 
 
-# The `.codoc` directory the lifespan opens, set by `make_app`. cocoindex starts
-# its environment, and so runs the lifespan, once per process: a process
-# indexes one directory.
+# Set by `make_app`. cocoindex runs the lifespan once per process, so a process indexes one directory.
 _codoc_dir: pathlib.Path | None = None
 
 
-@coco.lifespan
+@coco.lifespan          # registered with cocoindex, which also reads `settings.db_path`
 async def _coco_lifespan(
     builder: coco.EnvironmentBuilder,
 ) -> AsyncIterator[None]:
@@ -143,28 +114,24 @@ async def _coco_lifespan(
     yield
 
 
-# Byte-order marks, longest first: a file that starts with one is decoded in its
-# encoding, any other as UTF-8.
+# Longest first.
 _BOMS = ((codecs.BOM_UTF32_LE, "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32-be"),
          (codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be"), (codecs.BOM_UTF8, "utf-8-sig"))
 
 
 def _decode(raw: bytes) -> str:
-    """A file's bytes as text: by their byte-order mark, else as UTF-8, with
-    undecodable bytes replaced and line endings kept as they are."""
+    """A file's bytes as text: by their byte-order mark, else UTF-8, undecodable bytes replaced."""
     encoding = next((enc for bom, enc in _BOMS if raw.startswith(bom)), "utf-8")
     return raw.decode(encoding, "replace")
 
 
 def file_chunks(file_str: str, raw: bytes) -> list[tuple]:
-    """The chunks the index keeps for one file's bytes, each with its
-    ``tree_walk`` hashes: the one way codoc reads a source file, for the index
-    and for an agent's evidence alike, decoded by ``_decode``. The symbol is a
-    row's key: its id is ``generate_id(symbol)``, and the change set and the
-    bindings are keyed by it. A class can define a name twice (a property's
-    getter and setter, a redefinition), and a second row with the same id is a
-    "target state already declared" error that drops the whole file, so the
-    first chunk per symbol is kept."""
+    """The chunks the index keeps for one file's bytes, with their ``tree_walk`` hashes: the one way codoc
+    reads a source file, for the index and an agent's evidence alike.
+
+    Only the first chunk per symbol is kept: a name defined twice (a property's getter and setter) would
+    give two rows one id, and cocoindex drops the whole file for that.
+    """
     source = _decode(raw)
     adapter = get_adapter(detect_language(file_str))
     seen: set[str] = set()
@@ -177,17 +144,12 @@ def file_chunks(file_str: str, raw: bytes) -> list[tuple]:
 
 
 def canonical_file(sourcedir: str | pathlib.Path, file: str) -> str | None:
-    """``file`` as the index's walk names it: repo-relative POSIX. A relative
-    path is read against the root and an absolute one as given, ``.`` and
-    ``..`` folded lexically; the root is the nearest ancestor that is the
-    repository, however it was reached (a symlinked parent directory, macOS
-    ``/var`` for ``/private/var``). The part below it is kept as written, so a
-    linked file keeps its link's name, as the walk names it.
+    """``file`` as the walk names it: repo-relative POSIX, or None.
 
-    When no ancestor is the repository (a link from outside into a
-    subdirectory, ``/tmp/src -> repo/src``), the path is named by its real
-    path below the root, if the walk keys the file by that name: a real path
-    through no excluded directory. None otherwise."""
+    The root is the nearest ancestor that resolves to the repository (a symlinked parent, macOS ``/var``);
+    the part below it is kept as written, as the walk names a linked file. With no such ancestor (a link
+    from outside, ``/tmp/src -> repo/src``) the real path is used if the walk reads it.
+    """
     root = os.path.realpath(sourcedir)
     path = pathlib.PurePath(os.path.normpath(os.path.join(root, file)))
     for base in path.parents:
@@ -201,15 +163,9 @@ def canonical_file(sourcedir: str | pathlib.Path, file: str) -> str | None:
 
 
 def why_not_indexed(sourcedir: str | pathlib.Path, rel: str, matcher: _SourceMatcher | None = None) -> str | None:
-    """Why the index does not read the repo-relative POSIX file ``rel``, as a
-    clause that follows its name; None when it reads it. The walk asks the
-    same of every directory and file it meets (``_SourceMatcher``); this asks
-    it of one path, and adds what a walk has by construction: each part of
-    the path is spelled as its directory lists it, so on a case-insensitive
-    filesystem ``SRC/rate.py`` is not ``src/rate.py``. A path nothing is at
-    is judged by its name, so a file the index read counts after it is
-    removed. ``matcher`` is ``source_matcher(sourcedir)``, for a caller that
-    asks about many files."""
+    """Why the index does not read the repo-relative file ``rel``, as a clause following its name; None when
+    it does. Each part must be spelled as its directory lists it, as the walk sees it: on a case-insensitive
+    filesystem ``SRC/rate.py`` is not ``src/rate.py``. A missing path is judged by its name."""
     root = pathlib.Path(sourcedir)
     matcher = matcher or source_matcher(root)
     path = pathlib.PurePosixPath(rel)
@@ -224,11 +180,8 @@ def why_not_indexed(sourcedir: str | pathlib.Path, rel: str, matcher: _SourceMat
 
 
 def code_on_disk(sourcedir: str | pathlib.Path, files: set[str]) -> dict[str, tuple[str, str]]:
-    """``(fingerprint, types_hash)`` of every chunk ``files`` hold on disk now,
-    read and hashed as the index reads and hashes them (``file_chunks``): what
-    a binding may cite before the index has caught up with an edit. ``files``
-    are canonical (``canonical_file``); a file the index does not read
-    (``why_not_indexed``) holds none."""
+    """``(fingerprint, types_hash)`` of every chunk the canonical ``files`` hold on disk now, as the index
+    would hash them: what a binding may cite before the index catches up."""
     root = pathlib.Path(sourcedir).resolve()
     matcher = source_matcher(root)
     out: dict[str, tuple[str, str]] = {}
@@ -244,15 +197,12 @@ def code_on_disk(sourcedir: str | pathlib.Path, files: set[str]) -> dict[str, tu
 
 
 def _hidden_by_a_syntax_error(file_str: str, raw: bytes, found: set[str]) -> list[ChunkRow]:
-    """The chunks the index holds for ``file_str`` when a syntax error hid one
-    of them, else none. One is hidden when the parse has errors and lost it
-    (``found`` is what it kept) while the parse still declares its name: a
-    declaration the adapter did not take as a chunk (a half-typed ``if (x {``
-    nests the next TypeScript function in the one before it), or the text of
-    an ERROR node (a half-typed Python call swallows the ``def`` after it).
-    Removed, the chunk would be detached, and the pass that sees it again
-    cannot tell it is the same code. A name left only in a call or a comment
-    does not count: the definition was deleted."""
+    """The chunks the index holds for ``file_str`` when a syntax error hid one of them, else none.
+
+    Hidden: the parse has errors, lost a chunk (``found`` is what it kept), and still declares its name or
+    holds it in an ERROR node (a half-typed call swallows the next ``def``). Dropped, the chunk would be
+    detached mid-edit. A name left only in a call or a comment means the definition was deleted.
+    """
     tree = get_adapter(detect_language(file_str)).parse(_decode(raw))
     if not tree.root_node.has_error:
         return []
@@ -280,7 +230,6 @@ async def _process_file(
     sourcedir: pathlib.Path,
     target: lancedb.TableTarget,
 ) -> None:
-    # The walk yields only files the index reads (`_SourceMatcher`).
     file_str = _repo_relative(pathlib.Path(file.file_path.path), sourcedir)
     lang = detect_language(file_str)
     raw = await file.read()
@@ -301,23 +250,15 @@ async def _process_file(
 
 
 class _SourceMatcher(PatternFilePathMatcher):
-    """Which files the index reads, as the walk asks it: a directory is
-    entered when it is not symlinked and the patterns keep it; a file is read
-    when it is of a language codoc parses, the patterns keep it, and it is at
-    most ``_MAX_FILE_BYTES``. Each refusal says why, for ``why_not_indexed``.
-
-    A directory symlink to itself or an ancestor (a monorepo package link,
-    ``docs/latest -> .``) would make the recursive walk descend without bound,
-    and one pointing outside the repository would take the walk out of it. The
-    index follows the real tree only."""
+    """Which files the walk reads, each refusal saying why (``why_not_indexed``). Symlinked directories are
+    not entered: one pointing at an ancestor recurses without bound, one pointing outside leaves the repo."""
 
     def __init__(self, sourcedir: pathlib.Path, *, included_patterns, excluded_patterns):
         super().__init__(included_patterns=included_patterns, excluded_patterns=excluded_patterns)
         self._sourcedir = pathlib.Path(sourcedir).resolve()
 
     def dir_refusal(self, path: pathlib.PurePath) -> str | None:
-        """Why the walk does not enter the directory ``path``, as a clause
-        following the name of a file under it; None when it does."""
+        """Why the walk does not enter ``path``, as a clause following a file's name; None when it does."""
         try:
             linked = (self._sourcedir / path).is_symlink()
         except OSError:
@@ -329,8 +270,7 @@ class _SourceMatcher(PatternFilePathMatcher):
         return None
 
     def file_refusal(self, path: pathlib.PurePath) -> str | None:
-        """Why the walk does not read the file ``path``, as a clause following
-        its name; None when it does. A path nothing is at is judged by its name."""
+        """Why the walk does not read ``path``, as a clause following its name; None when it does."""
         if detect_language(str(path)) is None:
             return "is not in a language codoc indexes"
         if not super().is_file_included(path):
@@ -361,8 +301,7 @@ async def app_main(sourcedir: pathlib.Path) -> None:
 
 
 def source_matcher(sourcedir: pathlib.Path) -> _SourceMatcher:
-    """The files the index walks: the adapters' extensions, minus the built-in
-    excludes, the root ``.gitignore`` and ``index_exclude``."""
+    """The adapters' extensions, minus the built-in excludes, the root ``.gitignore`` and ``index_exclude``."""
     return _SourceMatcher(
         sourcedir,
         included_patterns=_INCLUDED_PATTERNS,
@@ -370,12 +309,12 @@ def source_matcher(sourcedir: pathlib.Path) -> _SourceMatcher:
     )
 
 
-def make_app(sourcedir: pathlib.Path, codoc_dir: pathlib.Path, app_name: str = "CodocIndex") -> coco.App:
+def make_app(sourcedir: pathlib.Path, codoc_dir: pathlib.Path) -> coco.App:
     """A cocoindex App that indexes ``sourcedir`` into ``codoc_dir``."""
     global _codoc_dir
     _codoc_dir = codoc_dir
     return coco.App(
-        coco.AppConfig(name=app_name),
+        coco.AppConfig(name="CodocIndex"),
         app_main,
         sourcedir=pathlib.Path(sourcedir).resolve(),
     )

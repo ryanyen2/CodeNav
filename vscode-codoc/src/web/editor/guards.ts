@@ -1,13 +1,5 @@
-/**
- * guards.ts: two plugins that keep the page from disagreeing with the shadows.
- *
- * The recorder records text only inside blocks it has a shadow for.
- * `structureGuard` therefore refuses any transaction that adds, drops,
- * duplicates or un-ids a top-level block unless a gesture recorded it.
- * `nfcGuard` composes text a transaction inserted in decomposed form, because
- * the store and the shadows count NFC characters and the page has to count
- * the same.
- */
+// Two plugins that keep the page from disagreeing with the shadows: one refuses an
+// unrecorded structural change, the other composes inserted text to NFC.
 import type { Fragment, Node as PMNode } from '@tiptap/pm/model';
 import { Plugin, type EditorState, type Transaction } from '@tiptap/pm/state';
 import { AddMarkStep, RemoveMarkStep, ReplaceStep } from '@tiptap/pm/transform';
@@ -15,9 +7,7 @@ import { AddMarkStep, RemoveMarkStep, ReplaceStep } from '@tiptap/pm/transform';
 import { nfc } from '../calc/projection';
 import { RECORDED } from './commands';
 
-/** Whether two documents hold the same blocks, of the same types, in the same
- *  order. A block a transaction did not touch is the same node in both, so
- *  most comparisons are by identity. */
+/** Whether two documents hold the same blocks (type and bid) in the same order. */
 export function sameStructure(before: PMNode, after: PMNode): boolean {
     if (before === after) return true;
     if (before.childCount !== after.childCount) return false;
@@ -28,12 +18,8 @@ export function sameStructure(before: PMNode, after: PMNode): boolean {
     return true;
 }
 
-/**
- * Whether every step of `tr` changes inline content inside one textblock:
- * typing, a delete within a line, a mark on part of one. Such a transaction
- * cannot add, drop, retype or re-level a block, so the checks that walk every
- * block (the guard, the paints, the list numbers) skip it by its steps alone.
- */
+/** Whether every step of `tr` changes inline content inside one textblock, so the
+ *  checks that walk every block can skip it. */
 export function insideBlocks(tr: Transaction): boolean {
     return tr.steps.every((step, i) => {
         if (!(step instanceof ReplaceStep || step instanceof AddMarkStep || step instanceof RemoveMarkStep)) return false;
@@ -54,17 +40,8 @@ export function structureGuard(): Plugin {
     return new Plugin({ filterTransaction: (tr, st) => !!tr.getMeta(RECORDED) || !tr.docChanged || insideBlocks(tr) || sameStructure(st.doc, tr.doc) });
 }
 
-/**
- * Compose any decomposed run these transactions inserted, and record nothing:
- * the op that carried the text already said NFC.
- *
- * Only what was inserted is composed, one inserted run at a time, which is the
- * unit the shadow and the store use. `e` and U+0301 typed as two keystrokes
- * are two characters everywhere, so composing the text node they landed in
- * would shorten a paragraph by a character no op removed. Without this, a
- * decomposed keystroke leaves the page one scalar longer than the shadow and
- * every anchor after it is off by one.
- */
+/** Compose each inserted run to NFC, recording nothing (the op already carried NFC).
+ *  Per run, not per text node: `e` and U+0301 typed as two keystrokes stay two characters. */
 function composeNFC(trs: readonly Transaction[], _old: EditorState, next: EditorState): Transaction | null {
     const ranges: Array<[number, number]> = [];
     trs.forEach((t, i) => {
@@ -86,7 +63,7 @@ function composeNFC(trs: readonly Transaction[], _old: EditorState, next: Editor
         const a = Math.max(0, from), b = Math.min(size, to);
         if (b <= a) continue;
         const $a = next.doc.resolve(a), $b = next.doc.resolve(b);
-        if (!$a.parent.isTextblock || $a.parent !== $b.parent) continue;   // not one run of text
+        if (!$a.parent.isTextblock || $a.parent !== $b.parent) continue;
         const raw = next.doc.textBetween(a, b);
         const composed = nfc(raw);
         if (composed === raw) continue;
@@ -96,7 +73,7 @@ function composeNFC(trs: readonly Transaction[], _old: EditorState, next: Editor
     if (!fixes.length) return null;
     let tr = next.tr;
     for (const f of fixes.sort((x, y) => y.from - x.from)) tr = tr.replaceWith(f.from, f.to, f.node);
-    return tr.setMeta(RECORDED, []).setMeta('addToHistory', false);
+    return tr.setMeta(RECORDED, []);
 }
 
 export function nfcGuard(): Plugin {

@@ -94,8 +94,7 @@ describe('a projection skipped for a block with an op in flight', () => {
 
     it('is not taken up when its frontier does not cover the acked op', () => {
         const { m, cid, p1 } = twoActors();
-        // Published before the op landed: its word for p1 is older than the
-        // page's, and adopting it would undo the person's typing.
+        // Published before the op landed: adopting it would undo the person's typing.
         m.handle.adopt({ ...p1, frontier: { bob: 1 } });
         m.handle.ack([{ cid, op: 'h:5', conflict: null }]);
         expect(texts(m.view.state.doc)[1]).toBe('onex');
@@ -124,8 +123,7 @@ describe('a projection skipped for a block with an op in flight', () => {
         m.handle.flush();
         expect(texts(m.view.state.doc)[1]).toBe('one ');
         const cid = m.submitted[0].cid;
-        // The daemon turned the contributor's delete into their plan's
-        // suggested deletion, published, then acked.
+        // The daemon turned the contributor's delete into a suggested deletion, published, then acked.
         const p1: ProjectedBlock = { ...m.proj.blocks[1], head: 9 };
         m.handle.adopt(proj([block('h', 'heading', 'T'), p1],
             { frontier: { h: 6 }, plans: [{ id: 'pl1', actor: 'human:gh:alice', kind: 'edit', target: 'p1', note: '', status: 'open' }],
@@ -138,8 +136,7 @@ describe('a projection skipped for a block with an op in flight', () => {
 });
 
 describe('a block is held while the projection predates its last op', () => {
-    /** Two blocks, each with one op in flight, and Bob's projection, whose
-     *  frontier covers neither. */
+    /** Two blocks, each with one op in flight, and Bob's projection covering neither. */
     function twoInFlight() {
         const m = mount([block('h', 'heading', 'T'), block('p1', 'paragraph', 'one'), block('p2', 'paragraph', 'two')]);
         select(m.view, posIn(m.view, 'p1', 3));

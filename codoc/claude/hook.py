@@ -1,24 +1,8 @@
-"""The handler Claude Code's hooks run.
+"""The handler Claude Code's hooks run (``python -m codoc.claude.hook <event>``, payload on stdin):
+keeps the agent epoch and tells the session when hand-offs are queued (docs/architecture.md, 2).
 
-Invoked as ``python -m codoc.claude.hook <event>``, where ``<event>`` is one of
-``session-start``, ``user-prompt``, ``pre-tool``, ``post-tool``, ``stop``,
-``session-end``. Claude Code passes the hook payload as JSON on stdin.
-
-It does two things:
-
-1. Keeps the agent epoch in ``.codoc/activity.json`` (``workspace.epoch``): open
-   while a turn runs, so the daemon defers its reflect pass until the turn
-   ends; that pass reads what changed from the index, so a file the turn
-   changed through a shell counts too. With no daemon, the close starts a
-   detached process that settles what the turn built.
-2. Tells the session when hand-offs are queued in ``.codoc/realize.md``, at
-   each user prompt and mid-turn when the queue grows, and, when a turn ends
-   having reported some queued items but not all, asks it once to report or
-   explain the rest.
-
-It never raises and always exits 0: a hook that fails blocks the agent. It
-never opens the workspace; it reads published files only.
-"""
+It never raises and always exits 0, since a failing hook blocks the agent, and it reads
+published files only, never the workspace."""
 from __future__ import annotations
 
 import json
@@ -29,14 +13,13 @@ from pathlib import Path
 from subprocess import DEVNULL, Popen
 from typing import Any
 
-from codoc.workspace import epoch
 from codoc.daemon.pidfile import daemon_running
+from codoc.workspace import epoch
 from codoc.workspace.layout import REALIZE, find_codoc_dir
 
 
 def queued_ids(codoc_dir: str) -> list[str]:
-    """The hand-offs queued in ``realize.md``, as its ``### ⟨d:<id>⟩``
-    headings name them; empty when nothing is queued."""
+    """The hand-off ids ``realize.md``'s ``### ⟨d:<id>⟩`` headings name."""
     try:
         text = (Path(codoc_dir) / REALIZE).read_text(encoding="utf-8")
     except OSError:
@@ -44,17 +27,13 @@ def queued_ids(codoc_dir: str) -> list[str]:
     return re.findall(r"^### ⟨d:([^⟩]+)⟩", text, re.M)
 
 
-# ─── Handlers, one per event ─────────────────────────────────────────────────
-
 def handle_session_start(payload: dict[str, Any], codoc_dir: str) -> None:
     epoch.open_epoch(codoc_dir, payload.get("session_id"))
 
 
 def handle_user_prompt(payload: dict[str, Any], codoc_dir: str) -> None:
-    """The person's prompt is a turn's first rising edge: reopen the epoch.
-    Then, when hand-offs are queued, say so and how to build them, and record
-    how many the session was told, so the first tool call of the turn does not
-    announce them again as growth."""
+    """Reopen the epoch and announce queued hand-offs; the size noted keeps the
+    turn's first tool call from announcing them again as growth."""
     n = len(queued_ids(codoc_dir))
     try:
         epoch.reopen_epoch(codoc_dir, payload.get("session_id"))
@@ -76,19 +55,14 @@ def handle_user_prompt(payload: dict[str, Any], codoc_dir: str) -> None:
 
 
 def handle_pre_tool(payload: dict[str, Any], codoc_dir: str) -> None:
-    """A tool call is also a rising edge, and the pre-tool hook fires before
-    the tool writes, so the daemon sees the epoch open no later than the
-    change it must defer. Each turn after the first starts with the epoch the
-    last turn's stop closed. Then a call that names a file in the repository
-    renews the epoch's lease."""
+    """Reopen the epoch before the tool writes, so the daemon sees it open no later than the change it defers."""
     epoch.reopen_epoch(codoc_dir, payload.get("session_id"))
     _touch(payload, codoc_dir)
 
 
 def handle_post_tool(payload: dict[str, Any], codoc_dir: str) -> None:
-    """Renew the epoch's lease again, and tell the
-    working session when the realize queue grew: the person may accept edits
-    while the agent works, and the next prompt is too late to learn of them."""
+    """Renew the epoch and announce a grown queue: the person may hand off mid-turn,
+    and the next prompt is too late to learn of it."""
     _touch(payload, codoc_dir)
     try:
         n = len(queued_ids(codoc_dir))
@@ -108,12 +82,9 @@ def handle_post_tool(payload: dict[str, Any], codoc_dir: str) -> None:
 
 
 def handle_stop(payload: dict[str, Any], codoc_dir: str) -> None:
-    """A turn ends. Settling waits for the epoch to close, so an item the
-    agent built but did not report with ``codoc_reflect`` would stay queued
-    with nothing to say why. When the turn's MCP calls cited some queued items
-    but not all, block the stop once and name the rest (``stop_hook_active``
-    is set on the retry), keeping the epoch open while the agent answers. A
-    turn that never touched the queue just ends."""
+    """Close the epoch, but first block once when the turn cited some queued hand-offs and not all.
+
+    Otherwise an item built but not reported would stay queued with nothing to say why."""
     if not payload.get("stop_hook_active"):
         queued = queued_ids(codoc_dir)
         cited = set(epoch.read_activity(codoc_dir).get("cited") or [])
@@ -129,8 +100,7 @@ def handle_stop(payload: dict[str, Any], codoc_dir: str) -> None:
 
 
 def handle_session_end(payload: dict[str, Any], codoc_dir: str) -> None:
-    """The backstop for exits that skip the stop hook (Esc mid-turn, a closed
-    terminal)."""
+    """The backstop for exits that skip the stop hook (Esc mid-turn, a closed terminal)."""
     _close(payload, codoc_dir)
 
 
@@ -141,23 +111,15 @@ def _touch(payload: dict[str, Any], codoc_dir: str) -> None:
 
 
 def _close(payload: dict[str, Any], codoc_dir: str) -> None:
-    """Close this session's epoch. Only the session that opened the epoch
-    closes it: the session end can fire long after the last turn, when a newer
-    session owns the file. A close skipped here is harmless, since the daemon
-    closes an epoch that goes silent.
+    """Close this session's epoch, only if it opened it (a session end can fire after a newer session took over).
 
-    With no daemon, nothing applies after the close, and every MCP write of the
-    turn landed while the epoch was open, so nothing settled. When something
-    is queued, start a detached process that settles once and exits
-    (``client.settle_closed_epoch``). The hook does not wait for it."""
+    With no daemon nothing settled the turn's writes, so start ``client.settle_closed_epoch`` detached."""
     sid = payload.get("session_id")
     if (epoch.close_epoch(codoc_dir, f"ep-{sid}" if sid else "") and queued_ids(codoc_dir)
             and not daemon_running(codoc_dir)):
         Popen([sys.executable, "-m", "codoc.daemon.client", str(Path(codoc_dir).resolve())],
               stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True)
 
-
-# ─── Entrypoint ──────────────────────────────────────────────────────────────
 
 _HANDLERS = {
     "session-start": handle_session_start,

@@ -1,38 +1,7 @@
-"""The guarded fetch a block kind's ``lift`` uses, and the address test every
-outbound fetch shares.
+"""The SSRF-guarded fetch a kind's ``lift`` uses, and the address test every outbound fetch shares.
 
-``safe_get`` is only called from a kind's ``lift`` (``codoc/kinds/builtins.py``),
-run by the maintainer's own daemon against block content the workspace already
-holds. The hub never calls it and never fetches on behalf of a remote
-suggestion: a hub-submitted url or pdf block carries the raw reference until
-the maintainer's daemon lifts it. That is the trust boundary: the fetch is
-trusted because it runs locally, not because the URL is. ``blocked_ip`` is also
-what the hub's Consult gate (``serve/consult.py``) refuses addresses with.
-
-Guards, in order:
-- scheme allowlist (``http``/``https`` only; no ``file://``, no ``data:``, …).
-- DNS-resolve the hostname and reject if ANY resolved address is
-  private/loopback/link-local/multicast/reserved/unspecified (the ``ipaddress``
-  module's own classification) or carrier-grade NAT. This is what stops a bare-IP or DNS-rebinding SSRF
-  attempt aimed at cloud metadata endpoints (169.254.169.254), localhost, or an
-  internal service. A check on the literal hostname string alone would not catch
-  a hostname that *resolves* to one of those.
-- manual redirect handling (``follow_redirects=False``): each hop is re-resolved
-  and re-validated before being followed, capped at a small number of hops, so a
-  public URL that redirects to an internal one is still caught.
-- a streamed read capped at ``max_bytes``, with short connect/read timeouts.
-
-Residual risk: there is a TOCTOU gap between the DNS check here and the
-connection httpx makes internally. A sufficiently active DNS-rebinding
-attacker could in principle swap the resolved address between our check and the actual connect. Closing that fully requires
-pinning the connection to the validated IP (a custom transport + manual TLS SNI
-handling), which is real complexity this scope doesn't carry given the trust
-boundary above (this never runs against attacker-supplied input server-side). If
-this helper is ever reused somewhere that fetches on behalf of untrusted remote
-input, that gap needs closing first.
-
-Any violation returns ``None`` rather than raising: a blocked/unreachable URL
-means "nothing to lift this pass," never a loop crash.
+It runs only in the maintainer's daemon, never for the hub, so the DNS check-then-connect
+(TOCTOU) gap is accepted; pin the connection to the checked IP before using it for untrusted input.
 """
 from __future__ import annotations
 
@@ -45,14 +14,11 @@ _MAX_REDIRECTS = 5
 _DEFAULT_MAX_BYTES = 2_000_000
 _DEFAULT_TIMEOUT = 8.0
 _USER_AGENT = "codoc-block-fetch/1.0"
-
-
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 
 
 def blocked_ip(ip: str) -> bool:
-    """Whether an address is one a fetch must not reach: anything that is not a
-    public, routable host. An unparsable address is refused."""
+    """Whether a fetch must not reach ``ip``: anything not a public, routable host, or unparsable."""
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
@@ -64,7 +30,7 @@ def blocked_ip(ip: str) -> bool:
 
 
 def _host_is_safe(hostname: str) -> bool:
-    """Whether every address ``hostname`` resolves to is public."""
+    """Every resolved address, not the name: a public name may resolve to an internal host."""
     try:
         infos = socket.getaddrinfo(hostname, None)
     except OSError:
@@ -87,13 +53,8 @@ def safe_get(
     max_bytes: int = _DEFAULT_MAX_BYTES,
     timeout: float = _DEFAULT_TIMEOUT,
 ) -> bytes | None:
-    """Fetch ``url`` and return up to ``max_bytes`` of its body, or ``None`` if the
-    URL (or any redirect hop) fails the SSRF guard, times out, or errors.
-
-    Lazily imports ``httpx`` (an optional ``media`` extra) so a codoc install
-    without it never fetches. The caller (a plugin's ``lift``) treats
-    ``None`` as "no enrichment this pass," not an error.
-    """
+    """Up to ``max_bytes`` of ``url``'s body, or None when it (or a redirect hop, each re-checked)
+    fails the guard, times out or errors, or ``httpx`` (the ``media`` extra) is missing."""
     try:
         import httpx
     except ImportError:

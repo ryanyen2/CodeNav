@@ -1,10 +1,6 @@
-"""Read the code chunk index.
+"""Read the code chunk index; no cocoindex or LanceDB type leaves this module.
 
-Everything that queries indexed chunks goes through ``read_all_chunks``;
-neither cocoindex nor LanceDB types leave this module.
-
-Reads run on one background event loop per process, with a cached LanceDB
-connection per index path (a pass reads up to four times). The table is
+Reads run on one background event loop per process with a cached connection per index; the table is
 re-opened per read, which is cheap and sees the latest committed version.
 """
 from __future__ import annotations
@@ -23,10 +19,7 @@ def _lance_path(codoc_dir: str | Path) -> Path:
 
 @dataclass
 class ChunkRow:
-    """A row read out of the LanceDB ``code_chunks`` table
-    (:class:`codoc.index.schema.CodeChunk`). ``source`` is ``""`` when the
-    read left that column out."""
-
+    """A ``CodeChunk`` row as read; ``source`` is ``""`` when the read left it out."""
     id: int
     file: str
     symbol: str
@@ -52,11 +45,7 @@ class ChunkRow:
         )
 
 
-# --- background loop + connection cache -------------------------------------
-
-# Every op is bounded: an unbounded .result() would wedge the pass that called
-# it. 120s comfortably covers the slowest legitimate op observed (the first
-# optimize of a long-bloated table: seconds).
+# Bounded, or a stuck op would wedge the pass; the slowest seen (a first optimize) takes seconds.
 _OP_TIMEOUT_S = 120.0
 
 _loop_lock = threading.Lock()
@@ -68,8 +57,7 @@ _conns: dict[str, object] = {}
 def _get_loop() -> asyncio.AbstractEventLoop:
     global _loop, _loop_thread
     with _loop_lock:
-        # Recreate on a closed loop OR a dead thread (a died thread leaves the
-        # loop object open but nothing driving it, so futures would never resolve).
+        # A dead thread leaves the loop open with nothing driving it, so futures would never resolve.
         if (_loop is None or _loop.is_closed()
                 or _loop_thread is None or not _loop_thread.is_alive()):
             _loop = asyncio.new_event_loop()
@@ -86,8 +74,7 @@ def _run(coro):
 
 
 def invalidate_cache(codoc_dir: str | Path) -> None:
-    """Drop (and best-effort close) the cached connection for an index that was
-    wiped/rebuilt, so native handles don't leak across wipe cycles."""
+    """Drop and best-effort close the cached connection to a wiped index, so native handles don't leak."""
     conn = _conns.pop(str(_lance_path(codoc_dir).resolve()), None)
     if conn is None or _loop is None or _loop.is_closed():
         return
@@ -97,7 +84,6 @@ def invalidate_cache(codoc_dir: str | Path) -> None:
     try:
         result = close()
         if asyncio.iscoroutine(result):
-            # fire-and-forget on the reader loop; never block the caller on it
             asyncio.run_coroutine_threadsafe(result, _loop)
     except Exception:  # noqa: BLE001 (closing a dead handle must never raise)
         pass
@@ -118,8 +104,7 @@ _COLUMNS = [f.name for f in fields(CodeChunk)]
 
 
 async def _current_table(codoc_dir: str | Path):
-    """The chunk table, or None when there is none or its columns are not
-    ``CodeChunk``'s (an older codoc wrote it)."""
+    """The chunk table, or None when absent or not ``CodeChunk``'s columns (an older codoc wrote it)."""
     try:
         tbl = await _open_table(codoc_dir)
     except (FileNotFoundError, ValueError):
@@ -128,7 +113,6 @@ async def _current_table(codoc_dir: str | Path):
 
 
 def has_current_table(codoc_dir: str | Path) -> bool:
-    """Whether the chunk table exists with ``CodeChunk``'s columns."""
     return _run(_current_table(codoc_dir)) is not None
 
 
@@ -156,16 +140,11 @@ def read_all_chunks(
     files: set[str] | None = None,
     with_source: bool = True,
 ) -> list[ChunkRow]:
-    """Read chunks from the index (synchronous).
-
-    ``files`` pushes a ``file IN (…)`` predicate down to LanceDB so a scoped
-    pass reads only the touched files' rows. ``with_source=False`` leaves the
-    one heavy column out; it comes back as ``""`` on the row.
-    """
+    """Chunks from the index, only ``files``' rows when given (pushed down to LanceDB), without the heavy
+    ``source`` column when ``with_source`` is False."""
     try:
         return _run(_read_all(codoc_dir, files, with_source))
     except Exception:
-        # One retry on a fresh connection. It covers a cached handle to an index
-        # directory that was deleted + recreated underneath us.
+        # One retry on a fresh connection, for an index deleted and recreated under a cached handle.
         invalidate_cache(codoc_dir)
         return _run(_read_all(codoc_dir, files, with_source))

@@ -30,8 +30,7 @@ def test_bootstrap_builds_a_tree_with_coverage_and_themes(tmp_path):
 
 
 def test_the_module_chunk_joins_the_files_first_feature(tmp_path):
-    """A node the model made for ``__module__`` alone is dropped and the chunk
-    goes to the first top-level node; a parent that owns only it is kept."""
+    """A node for ``__module__`` alone is dropped; a parent owning only it is kept."""
     f = "eval.py"
     rows = [row(f, f"{f}::__module__"), row(f, f"{f}::run"), row(f, f"{f}::score")]
     ops = [{"id": "n1", "kind": "add_node", "title": "Running", "bindings": [f"{f}::run"]},
@@ -48,8 +47,7 @@ def test_the_module_chunk_joins_the_files_first_feature(tmp_path):
 
 
 def test_the_top_level_follows_the_order_of_the_reply(tmp_path):
-    """A standalone feature is placed by a move with no parent; a move that
-    names a theme added later waits for it."""
+    """A move with no parent places a feature; a move to a theme added later waits for it."""
     ws = Workspace(tmp_path / ".codoc")
 
     def org(features, edges, **kw):
@@ -66,8 +64,7 @@ def test_the_top_level_follows_the_order_of_the_reply(tmp_path):
 
 
 def test_a_theme_titled_like_a_feature_is_dropped_with_its_moves(tmp_path):
-    """Titles compare as ``norm_key`` does: an IME's full-width letters and a
-    doubled space are the same title."""
+    """Titles compare by ``norm_key``: full-width letters and a doubled space are the same title."""
     ws = Workspace(tmp_path / ".codoc")
 
     def org(features, edges, **kw):
@@ -124,8 +121,6 @@ def test_the_readme_is_found_in_any_case_and_leaves_room_for_the_package_metadat
 
 
 def test_the_file_prompts_cache_prefix_holds_no_growing_title_list():
-    """The titles landed so far change with every file, so they ride in the
-    per-call tail; the instructions and the brief stay one cacheable prefix."""
     from codoc.llm.prompt import load_prompt, split_prompt
     prefix, tail = split_prompt(load_prompt("bootstrap_file"))
     assert not any("{existing_titles}" in p for p in prefix)
@@ -133,8 +128,6 @@ def test_the_file_prompts_cache_prefix_holds_no_growing_title_list():
 
 
 def test_the_file_calls_overlap_and_land_in_file_order(tmp_path):
-    """A slow file holds back landing, not the other calls, and the tree
-    follows file order whichever call returns first."""
     import threading
     import time
     ws = Workspace(tmp_path / ".codoc")
@@ -148,7 +141,7 @@ def test_the_file_calls_overlap_and_land_in_file_order(tmp_path):
         time.sleep(0.4 if file == "m0.py" else 0.05)
         with lock:
             live[0] -= 1
-        # Cited, so the style check asks nothing more and only the calls' overlap is timed.
+        # Cited, so the style check asks nothing more.
         return [{"id": "n1", "kind": "add_node", "title": f"Feature {file}",
                  "description": f"[Does it](codoc:{chunks[0]['symbol']}).", "bindings": [chunks[0]["symbol"]]}]
     start = time.monotonic()
@@ -160,8 +153,6 @@ def test_the_file_calls_overlap_and_land_in_file_order(tmp_path):
 
 
 def test_a_theme_lists_its_features_and_sees_only_their_opening_paragraphs(tmp_path):
-    """One `features` list per theme instead of a move per feature; the org
-    pass is shown each description's opening paragraph, not all of it."""
     ws = Workspace(tmp_path / ".codoc")
     seen: dict[str, str] = {}
 

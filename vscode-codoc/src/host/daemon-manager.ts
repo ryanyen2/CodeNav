@@ -1,24 +1,7 @@
 /**
- * daemon-manager.ts: starts and stops `codoc watch` for a repository.
- *
- * One daemon serves a repository, whoever started it: this window, another
- * window, `codoc serve`, or a person in a terminal. `startDaemon` is safe to
- * call again and again, which is how extension.ts uses it: it does nothing
- * while this window's child is running, while an earlier call is still asking
- * whether a daemon runs, or while the pidfile names a live daemon
- * (host/pidfile.ts). The daemon itself is the final arbiter. One that starts
- * beside another exits with status 3.
- *
- * The child is spawned from an argument vector with no shell, only in a
- * trusted workspace, and its output goes to the "codoc" output channel. It is
- * not detached, and `stopDaemon` sends SIGTERM synchronously so it can run
- * inside `deactivate`.
- *
- * A daemon that exits within FAST_EXIT_MS of starting counts against a budget
- * of MAX_FAST_EXITS. Past the budget `startDaemon` stops trying, says so once,
- * and waits for `resetDaemonBackoff`, so a daemon that cannot start is not
- * respawned on every reconcile tick. A stand-down (status 3) is not a failure
- * and does not count.
+ * Starts and stops `codoc watch`. `startDaemon` is safe to call repeatedly; a daemon started beside
+ * another exits with STAND_DOWN_EXIT. Exits within FAST_EXIT_MS spend a budget of MAX_FAST_EXITS,
+ * so a daemon that cannot start is not respawned every tick until `resetDaemonBackoff`.
  */
 import * as vscode from 'vscode';
 import * as cp from 'node:child_process';
@@ -30,26 +13,23 @@ import { daemonRunning } from './pidfile';
 
 const FAST_EXIT_MS = 5_000;
 const MAX_FAST_EXITS = 3;
-/** The daemon's exit status for "another daemon already watches this repository". */
+/** `codoc watch`'s exit status when another daemon already holds the repository. */
 const STAND_DOWN_EXIT = 3;
 
 let child: cp.ChildProcess | undefined;
 let spawnedAt = 0;
 let fastExits = 0;
 let gaveUpAnnounced = false;
-/** A call is asking the pidfile; a second call meanwhile would spawn a second child. */
+/** A call is reading the pidfile; a second call meanwhile would spawn a second child. */
 let asking = false;
 
-/** Clear the crash budget. For a start a person asked for. */
+/** Clear the crash budget, for a start a person asked for. */
 export function resetDaemonBackoff(): void {
     fastExits = 0;
     gaveUpAnnounced = false;
 }
 
-/**
- * Start the daemon for `rootDir` unless one is already running or it may not
- * run here. Returns true when this call spawned one.
- */
+/** Start a daemon unless one runs or it may not run here; true when this call spawned one. */
 export async function startDaemon(codocPath: string, rootDir: string): Promise<boolean> {
     if (!vscode.workspace.isTrusted || asking) return false;
     if (child && child.exitCode === null) return false;
@@ -90,7 +70,7 @@ export async function startDaemon(codocPath: string, rootDir: string): Promise<b
     return true;
 }
 
-/** Stop the daemon this window started, if it is still running. */
+/** Stop the daemon this window started, if it is still running. Synchronous, so `deactivate` can call it. */
 export function stopDaemon(): void {
     if (child && child.exitCode === null) {
         try {

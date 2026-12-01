@@ -1,22 +1,6 @@
-"""Document → code: the realize queue and the realization watermark.
-
-A person's edits are already ops on the trunk, and their hand-off
-(``feature.handoff``) is written by the surface they used: the editor,
-``codoc handoff``, an accept. Nothing here infers either.
-
-- ``directive``: the realize prompt item for one feature, read from
-  ``rejected_view``: the document with every open plan rejected.
-- ``write_queue``: render every queued directive into ``realize.md``, the
-  prompt the realizing session or ``codoc realize`` reads. Regenerable; the
-  log is the truth.
-- ``settle``: record ``feature.realized`` for each queued feature once a
-  binding op on any feature citing its latest hand-off in ``caused_by`` has
-  landed, from any writer (under a plan, once accepted), and for each phantom
-  whose code a citing reflect pass saw go. Every applier runs it after
-  applying (the daemon, a daemonless writer), never the agent, through
-  ``settle_if_idle``, which waits while an agent epoch is open. ``codoc done``
-  writes it by hand for a request whose implementation moved no bound symbol.
-"""
+"""Document → code: the realize queue (``realize.md``) and the realization watermark
+(docs/workflows.md, Document to code; docs/concurrency.md, Hand-off and realization).
+Hand-offs are written by the surfaces; nothing here infers one."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -41,20 +25,9 @@ from codoc.workspace.roles import OWNER
 
 
 def rejected_view(store: Store) -> Store:
-    """The store as it would read with every open plan rejected: what the
-    directive, the queue and the hub's scope read a feature from. The
-    ``rejected`` read mode hides an open plan's words and JSON sets, but not a
-    move, a kind or level change or a split, so a contributor's open plan
-    could drop the owner's sentences out of a handed-off feature, or carry
-    another feature's comment into it, before any verdict. Here each open plan
-    is rejected by the applier's own ``plan.reject`` on a fork (the calculus is
-    pure), so every op it carries is taken back by the one undo a verdict
-    uses. Then every block one of them added dies (``unvetted_block``: an open
-    plan's block says nothing), though a reject keeps one that holds another's
-    words, since it would keep what the plan gave it at add (a url, a ref, a
-    heading that cuts the feature short). A heading the owner handed off stays:
-    it is their request, which a dead heading would turn into a removal. With
-    no open plan holding an op, the store itself."""
+    """The store with every open plan rejected, on a fork: what the directive, the queue and the
+    hub's scope read. The ``rejected`` read mode alone misses an open plan's moves, kind or level
+    changes and splits, so each plan is taken back by the applier's own ``plan.reject``."""
     plans = [p.id for p in store.open_plans.values() if p.ops]
     if not plans:
         return store
@@ -62,8 +35,10 @@ def rejected_view(store: Store) -> Store:
 
     def reject_all(view: Store) -> None:
         for n, pid in enumerate(reversed(plans)):
-            # `import`: not a person, so no reader takes the reject's kills for anyone's removal.
+            # `import`: not a person, so no reader takes these kills for anyone's removal.
             apply(view, Op(id=f"view:{n}", at=at, actor=IMPORT, batch="", kind=K.PLAN_REJECT, target={"pid": pid}))
+        # An open plan's block says nothing, even one a reject would keep for another's words; a
+        # handed-off heading stays, since killing it would ask for a removal.
         asked = {fid for fid, w in view.watermarks_by_fid.items() if w.queued}
         for bid in [b.id for b in view.blocks.values() if b.live and b.added_plan in plans and b.id not in asked]:
             view.blocks[bid].kill(f"view:{len(plans)}", IMPORT, at)
@@ -76,7 +51,7 @@ def rejected_view(store: Store) -> Store:
 
 def render_queue(store: Store, root_dir: str = ".", doc_language=None, roles: Roles | None = None) -> str:
     if not any(w.queued for w in store.watermarks_by_fid.values()):
-        return ""                               # nothing to render: skip the view's copy
+        return ""                               # skip the view's copy
     store = rejected_view(store)
     items = []
     for fid in queued(store):
@@ -102,20 +77,9 @@ def write_queue(codoc_dir: str | Path, store: Store, root_dir: str = ".", doc_la
 
 
 def settle(ws: Workspace, res=None, *, sha: str = "") -> list[Op]:
-    """Record ``feature.realized`` for each queued feature once an applied
-    binding op since its latest hand-off cites that hand-off in
-    ``caused_by``, whoever wrote it (an agent's ``codoc_reflect``, or a
-    reflect pass that cited it), on a symbol a build touched since the
-    hand-off (``ops.built_code``: its code moved or it was newly bound, by
-    that op or an earlier one, since a reflect pass may take the change
-    before the agent reports it). A citing op on code nothing built records a
-    review, not the build. The op may bind
-    any feature: a request built
-    as a sub-feature binds the new node, and one that changed a symbol another
-    feature owns (realize.txt allows it) binds that owner. An op under a plan
-    counts once a verdict accepted it. A phantom has no bindings left to cite,
-    so it settles on the reflect pass ``res`` that cited it, when that pass
-    saw its code go."""
+    """Record ``feature.realized`` for each queued feature once a binding op on any feature cites its
+    latest hand-off on a symbol a build touched since (``ops.built_code``); a citing op on unbuilt
+    code is a review. A plan's op counts once accepted. A phantom settles on the citing pass ``res``."""
     out = []
     store = ws.store
     for fid in queued(store):
@@ -138,18 +102,14 @@ def settle(ws: Workspace, res=None, *, sha: str = "") -> list[Op]:
 
 
 def settle_if_idle(ws: Workspace, res=None, *, sha: str, now: float | None = None) -> list[Op]:
-    """``settle``, unless an agent epoch is open: its build is in progress, so
-    the feature stays queued and the agent's amends land as plans. The batch,
-    or the process, that sees the epoch close runs the same check."""
+    """``settle``, unless an agent epoch is open (its build is in progress); whoever sees it close settles."""
     if epoch_alive(ws.codoc_dir, now=now):
         return []
     return settle(ws, res, sha=sha)
 
 
 def _taken(store: Store, o: Op) -> bool:
-    """A plan's op is evidence only once a verdict accepted it: an open plan
-    may still be rejected, and a rejected one, or an op a subset accept left
-    out, was undone."""
+    """A plan's op is evidence only once a verdict accepted it (and did not leave it out)."""
     if not o.plan:
         return True
     plan = store.plans.get(o.plan)
@@ -158,12 +118,8 @@ def _taken(store: Store, o: Op) -> bool:
 
 
 def _phantom_done(store: Store, fid: str, latest_handoff: str, removed: set[str]) -> bool:
-    """A deleted feature settles on its code going away, never on a binding op:
-    the delete already detached its bindings, so no ``bind.*`` op can
-    cite the hand-off and the phantom would queue forever. What it owned is
-    what the delete recorded as detached. A hand-off that did not ask for the
-    code to go has nothing to build, so the pass that ran under the epoch
-    settles it."""
+    """A deleted feature has no bindings left to cite, so it settles when the code its delete detached
+    is gone, or at once when the hand-off did not ask for the code to go."""
     b = store.blocks.get(fid)
     ho = store.by_id.get(latest_handoff)
     if b is None or b.live or ho is None:
@@ -174,18 +130,9 @@ def _phantom_done(store: Store, fid: str, latest_handoff: str, removed: set[str]
     return bool(owned) and owned <= removed
 
 
-# ── the directive ────────────────────────────────────────────────────────────
-
 def directive(store: Store, fid: str, roles: Roles | None = None) -> str:
-    """The realize prompt item for a feature, read from ``rejected_view`` (an
-    un-vetted plan never masquerades as the person's intent, by its words or
-    by where it put blocks): its text, what the person changed since the last
-    realization, Focus and Consult lines, and the person's own words from the
-    hand-off. Words it quotes inside a line
-    of its own go through ``one_line``, so none of them starts a line.
-    ``roles`` is the workspace's role table, which voices each comment by its
-    author (``_kind_lines``); without it, the defaults (a hub sign-in is a
-    contributor)."""
+    """The realize prompt item for a feature, read from ``rejected_view``. Quoted words go through
+    ``one_line`` so none starts a line. ``roles`` voices each comment by its author."""
     store = rejected_view(store)
     b = store.blocks.get(fid)
     if b is None:
@@ -200,30 +147,19 @@ def directive(store: Store, fid: str, roles: Roles | None = None) -> str:
         else:
             lines.append("Stop tracking this feature's code; do not delete anything.")
     else:
-        lines.append(f"### {one_line(title(store, fid, 'rejected'))} ⟨{fid}⟩")
-        lines.append("")
-        lines.append(description(store, fid, "rejected") or "(no description)")
-    changes = _human_changes(store, fid)
-    if changes:
-        lines.append("")
-        lines.append("Changed since the last realization:")
-        for c in changes:
-            lines.append(f"- {c}")
-    focus = _focus(store, fid, w)
-    if focus:
-        lines.append("")
-        lines.append("Focus: " + "; ".join(f'"{one_line(t)}"' for t in focus))
-    consult = _all_links(store, fid)
-    if consult:
-        lines.append("")
-        lines.append("Consult: " + ", ".join(f"{one_line(t)} <{one_line(u)}>" for t, u in consult))
+        lines += [f"### {one_line(title(store, fid, 'rejected'))} ⟨{fid}⟩", "",
+                  description(store, fid, "rejected") or "(no description)"]
+    if changes := _human_changes(store, fid):
+        lines += ["", "Changed since the last realization:", *(f"- {c}" for c in changes)]
+    if focus := _focus(store, fid, w):
+        lines += ["", "Focus: " + "; ".join(f'"{one_line(t)}"' for t in focus)]
+    if consult := _all_links(store, fid):
+        lines += ["", "Consult: " + ", ".join(f"{one_line(t)} <{one_line(u)}>" for t, u in consult)]
     reads, asks = _kind_lines(store, fid, w, roles or Roles())
     for line in reads + asks:
-        lines.append("")
-        lines.append(line)
+        lines += ["", line]
     if ho and ho.payload.get("asked"):
-        lines.append("")
-        lines.append(f"Author asked: {ho.payload['asked']}")
+        lines += ["", f"Author asked: {ho.payload['asked']}"]
     return "\n".join(lines)
 
 
@@ -232,19 +168,9 @@ _OWN_VOICE = (OWNER, "maintainer", "machine")
 
 
 def _kind_lines(store: Store, fid: str, w: Watermarks, roles: Roles) -> tuple[list[str], list[str]]:
-    """What this feature's kind blocks put in front of the agent: every
-    in-flow block's ``consult``, then the directive each block's
-    ``lower`` codec derives from what changed since the last realization. An
-    out-of-flow block (a comment) is not prose the agent reads, only a
-    request, which its own codec words. Its ``status``, ``scope`` and
-    ``anchor_text`` are the thread's, read from the thread's first message
-    (``derive.first_message``), as the margin shows them. Each message is
-    voiced by its own author: one an owner, a maintainer or a machine added is
-    the person's note, and anyone else's (a hub contributor's) is marked as a
-    contributor's suggestion (``contributor``), so a reply in an owner's
-    thread is not read as the owner's. A kind this process
-    has no code for says its Text fields' words under its name. ``store`` is
-    ``rejected_view``'s, which holds no block an open plan added."""
+    """``(reads, asks)``: each in-flow block's ``consult``, then each block's ``lower`` of what changed
+    since the last realization. A comment takes its thread's ``status``, ``scope`` and
+    ``anchor_text`` from the first message, as the margin does, and is voiced by its own author."""
     reads: list[str] = []
     asks: list[str] = []
     ctx: object | None = None
@@ -272,23 +198,14 @@ def _kind_lines(store: Store, fid: str, w: Watermarks, roles: Roles) -> tuple[li
 
 
 def _human_changes(store: Store, fid: str) -> list[str]:
-    """What the person handed off that the code has not answered: their sent
-    ink, then their sent removals (``derive.removals``). Read from the text,
-    so a fold that takes the ops away leaves the request intact."""
+    """The person's sent ink, then sent removals: read from the text, so a fold keeps them."""
     return [f"added: \"{one_line(c.text)}\"" for c in ink(store, fid) if c.stage == "sent"] \
         + [f"removed: \"{one_line(c.text)}\"" for c in removals(store, fid) if c.stage == "sent"]
 
 
 def _focus(store: Store, fid: str, w: Watermarks) -> list[str]:
-    """The words a person bolded and has not had realized: the directive's
-    ``Focus:`` lines.
-
-    A mark carries its own actor and placing op, so this reads the marks, not
-    the ops that placed them: a mark since turned off is not here to
-    find, and a fold that takes the ops away leaves the focus intact. The
-    words are read in the ``rejected`` mode, as the description is, so an open
-    plan's words typed inside a bolded phrase are not quoted as the person's
-    emphasis."""
+    """Words a person bolded since the last realization, read from the marks (so a fold keeps them)
+    in the ``rejected`` mode (so an open plan's words inside are not quoted as theirs)."""
     out: list[str] = []
     for b in prose_blocks(store, fid):
         for f in b.layout.text:
@@ -301,13 +218,8 @@ def _focus(store: Store, fid: str, w: Watermarks) -> list[str]:
 
 
 def _all_links(store: Store, fid: str) -> list[tuple[str, str]]:
-    """The links in the feature's prose: the directive's ``Consult:`` line,
-    which the agent fetches. A comment is not prose (``prose_blocks``): its
-    words reach the agent only through its kind's ``lower``, voiced as a
-    comment, so a link a contributor put in their own comment is not a page to
-    fetch. ``store`` is ``rejected_view``'s, which holds no block an open plan
-    added, and a label reads in the ``rejected`` mode, as the description does,
-    so an open plan's words inside it are not the person's."""
+    """The links in the feature's prose (the ``Consult:`` line the agent fetches); a link in a
+    comment is not prose, so not a page to fetch."""
     out = []
     for b in prose_blocks(store, fid):
         for f in b.layout.text:

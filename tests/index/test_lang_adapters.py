@@ -1,13 +1,12 @@
-"""Tests for Python and TypeScript language adapters."""
-
+"""The Python and TypeScript adapters."""
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
 
-from codoc.index.tree_walk import walk
 from codoc.index.lang import detect_language, get_adapter
+from codoc.index.tree_walk import walk
 
 
 def fingerprint_chunk(source: str, adapter) -> str:
@@ -120,15 +119,13 @@ def test_typescript_private_methods_are_chunks() -> None:
 
 
 def test_a_tsx_file_is_parsed_as_tsx_so_jsx_hides_no_component() -> None:
-    """The TypeScript grammar reads JSX as syntax errors, which swallowed App
-    after the arrow component before it. The TSX grammar parses the file
-    cleanly, and a JSX element is a call to its component; an HTML element
-    (`<div>`) is not."""
+    """The TypeScript grammar reads JSX as errors that swallowed App; with TSX a component element is a call
+    and an HTML element is not."""
     src = ("export const Label = ({ text }: { text: string }) => <span>{text}</span>;\n\n"
            "export default function App() {\n  return <div><Label text=\"hi\" /><ui.Panel /></div>;\n}\n")
     adapter = get_adapter(detect_language("c.tsx"))
     assert not adapter.parse(src).root_node.has_error
     chunks = {c.symbol: c for c in adapter.extract_chunks("c.tsx", src)}
     assert {"c.tsx::Label", "c.tsx::App"} <= set(chunks)
-    refs = adapter.references_in_chunk(chunks["c.tsx::App"].source, "c.tsx")
+    refs = adapter.references_in_chunk(chunks["c.tsx::App"].source)
     assert [(r.qualified_name, r.ref_kind) for r in refs] == [("Label", "call"), ("ui.Panel", "call")]

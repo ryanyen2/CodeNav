@@ -16,7 +16,7 @@ const FILE = ['import x', '', 'class Ledger:', '    def add(self):', '        pa
 const peekOf = (symbol: string): Peek | null => {
     const at: Record<string, [number, number]> = { 't/ledger.py::Ledger.add': [4, 5], 't/ledger.py::Ledger.balances': [7, 8] };
     const r = at[symbol];
-    return r ? { symbol, file: 't/ledger.py', first: 1, lines: FILE, from: r[0], to: r[1], more: 0 } : null;
+    return r ? { symbol, file: 't/ledger.py', first: 1, lines: FILE, from: r[0], to: r[1] } : null;
 };
 
 describe('the order and names of sources', () => {

@@ -439,10 +439,8 @@ def test_a_heading_made_prose_leaves_as_a_delete_does():
 
 
 def test_a_suggesters_undo_of_a_heading_made_prose_brings_its_code_back():
-    """The drain tags a suggester's ⌘Z with their plan. The undo re-attaches
-    what the change it undoes detached, plan or not, as `block.restore` does:
-    only this block's, each symbol nobody owns now. That is no more than a
-    `bind.attach` in the same plan could do, and a reject takes both back."""
+    """A suggester's ⌘Z (tagged with their plan) re-attaches what the change detached,
+    as `block.restore` does; a reject takes it back."""
     m, s = Mint(), Store()
     heading(m, s, "h1", "Client")
     heading(m, s, "h2", "Server", after="h1")
@@ -490,10 +488,8 @@ def test_a_rejected_plan_that_made_a_heading_takes_the_code_bound_to_it():
 
 
 def test_a_reopen_that_makes_a_dead_block_a_heading_gives_its_code_back_on_restore():
-    """The reject took the code off the block the plan made a heading, then the
-    block was deleted as prose. The reopen makes it a heading while it is dead,
-    and a dead heading owns no code, so the block keeps what it would re-attach
-    as a delete keeps what it detached. Restoring the block re-attaches it."""
+    """A reopen makes a dead block a heading: it keeps the code, as a delete does, and
+    restoring the block re-attaches it."""
     m, s = Mint(), Store()
     heading(m, s, "h1", "Root")
     paragraph(m, s, "x", "would be a feature", after="h1")
@@ -568,10 +564,8 @@ def test_code_at_moves_exactly_when_a_bind_op_changed_code_the_feature_had():
 
 
 def test_a_text_op_writes_only_into_the_block_it_names_or_one_a_split_moved_its_characters_to():
-    """A text op acts on the block holding its characters. Naming the heading
-    or prose block a split moved them out of is a stale read, and the op
-    follows them; naming any other block is refused (``bad_anchor``), in
-    either direction, and changes nothing."""
+    """A text op naming the block a split moved its characters out of follows them;
+    naming any other block is refused (``bad_anchor``)."""
     m, s = Mint(), Store()
     heading(m, s, "h1", "Top")
     a = paragraph(m, s, "p1", "alpha beta", after="h1")

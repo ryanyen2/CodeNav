@@ -1,23 +1,6 @@
-/**
- * app.ts: the editor page: an outline, a bar, the document, a margin of
- * comment threads and an overview ruler on the page's right edge.
- *
- * This is the entry of the page bundle, and it runs as soon as it loads. It
- * builds the shell, tells the host it is ready, and from then on is driven by
- * the host's messages (wire.ts). The first projection mounts the editor. Each
- * later one is adopted by the editor and redraws the outline, the bar, the
- * margin and the ruler. The outline is also redrawn from the editor's own
- * document on every change to it, so a rename or a move shows with the
- * keystroke; the projection gives each row its phase.
- *
- * The bar holds only what can be done now: step through the proposals and
- * decide each, hand off your edits, build, History, and a menu for the rest
- * (the language, deciding every proposal at once). Where you are in a long
- * document is the outline's highlighted row and the bar's trail.
- *
- * The page is the same in a VS Code webview and in a browser tab on the hub.
- * `acquireVsCodeApi` is VS Code's in the first and web/hub.ts's in the second.
- */
+// The editor page and the bundle's entry: outline, bar, document, comment margin and ruler,
+// driven by the host's messages (wire.ts). Runs the same in a VS Code webview and on the hub,
+// where web/hub.ts supplies `acquireVsCodeApi`.
 import './app.css';
 
 import type { HostToPage, PageToHost, Peek } from '../../wire';
@@ -42,7 +25,7 @@ const root = document.getElementById('app')!;
 let editor: EditorHandle | null = null;
 let margin: Margin | null = null;
 let timeline: Timeline | null = null;
-/** Who the daemon says this viewer is (`status.actor`); only their words are inked as theirs. */
+/** `status.actor`: only their words are inked as theirs. */
 let actor = '';
 const undo = new Undo(api);
 let projection: Projection | null = null;
@@ -53,21 +36,20 @@ let here: string | null = null;
 let language = 'en';
 let notice = '';
 let noticeTimer: number | undefined;
-/** The plan the review is on, by id. */
+/** The plan under review. */
 let current: string | null = null;
-/** The side of its words the plan card opened on, kept while that plan is under review. */
+/** The side the plan card opened on, kept while that plan is under review. */
 let planAbove: boolean | null = null;
-/** Groups folded in the outline, and the ones the person closed by hand,
- *  which stay closed even where something waits inside. */
+/** Folded groups; those closed by hand stay closed even around the reader. */
 const folded = new Set<string>();
 const closedByHand = new Set<string>();
 let foldedOnce = false;
-/** A tree longer than this opens with only its top level showing. */
+/** A longer tree opens folded to its top level. */
 const LONG_TREE = 40;
 let filter = '';
 const MAC = navigator.platform.toUpperCase().includes('MAC');
-/** A shortcut as this platform writes it: ⌘S on a Mac, Ctrl+S elsewhere. */
 const shortcut = (key: string): string => (MAC ? `⌘${key}` : `Ctrl+${key}`);
+const COMMENT_KEY = MAC ? '⌥⌘M' : 'Ctrl+Alt+M';
 
 const LANGUAGES: Array<[string, string]> = [['en', 'English'], ['zh-Hans', '中文（简体）'], ['zh-Hant', '中文（繁體）'], ['ja', '日本語'], ['ko', '한국어'],
     ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['pt', 'Português']];
@@ -86,8 +68,7 @@ const button = (label: string, title: string, run: () => void, cls = ''): HTMLBu
     return b;
 };
 
-/** A quiet control: an icon, a label, or both. Icon-only ones say what they
- *  do in their tooltip and to a screen reader. */
+/** An icon control, with a label or else an aria-label from its tooltip. */
 const tool = (name: IconName, label: string, title: string, run: () => void, cls = ''): HTMLButtonElement => {
     const b = button('', title, run, cls);
     b.innerHTML = icon(name);
@@ -106,7 +87,6 @@ const filterField = el('label', 'codoc-filter-field');
 filterField.innerHTML = icon('search', 14);
 filterField.append(filterBox);
 const rowsBox = el('div', 'codoc-rows');
-/** Where the reader is, on the outline's rail: one mark that moves. */
 const railMark = el('span', 'codoc-rail-mark');
 rowsBox.append(railMark);
 tree.append(filterField, rowsBox);
@@ -118,15 +98,13 @@ statusBar.setAttribute('role', 'status');
 main.append(toolbar, page);
 shell.append(tree, main);
 root.append(shell);
-// The outline shows in a wide editor and hides in a narrow one, following
-// the editor group as it is resized, until the person shows or hides it.
+// The outline follows the editor's width until the person shows or hides it.
 let outlineByHand = false;
-/** Shown by "go to a feature" only: it goes again once a feature is picked. */
+/** Shown by "go to a feature" only, and hidden again once one is picked. */
 let outlineForGoTo = false;
 const fitOutline = () => { if (!outlineByHand) shell.classList.toggle('is-bare', window.innerWidth < 880); };
 fitOutline();
 window.addEventListener('resize', fitOutline);
-/** Put the outline back as it was before "go to a feature" opened it. */
 function endGoTo(): void {
     if (!outlineForGoTo) return;
     outlineForGoTo = false;
@@ -134,7 +112,6 @@ function endGoTo(): void {
     ruler.later(250);
     ladder.later(250);
 }
-/** Show or hide the outline by hand; from then on the width does not decide. */
 function toggleOutline(show?: boolean): void {
     outlineByHand = true;
     outlineForGoTo = false;
@@ -148,19 +125,15 @@ const parentOf = (fid: string) => lastOutline.find(f => f.fid === fid)?.parent ?
 const palette = new Palette(main);
 palette.after = () => editor?.view.dom.focus({ preventScroll: true });
 
-// The drag handles show only while the pointer moves, never while typing.
+// Drag handles show only while the pointer moves, never while typing.
 document.addEventListener('mousemove', () => page.classList.add('is-pointing'), { passive: true });
 document.addEventListener('keydown', () => page.classList.remove('is-pointing'), true);
 
-/** Each row as last drawn, keyed by what it shows. */
 const rows = new Map<string, { key: string; row: HTMLElement }>();
 let lastOutline: OutlineRow[] = [];
 
-/** The outline: one row per heading on the page, in the page's order, indented
- *  by its depth in the tree. A feature with words of the viewer's the
- *  projection does not show yet is `edited` now, which is what the projection
- *  will say; a suggester's words become a plan, so theirs wait for it. Its
- *  state is a dot at the row's end, and only when it is not in step. */
+/** The outline, from the page's own headings. A feature holding viewer words the projection
+ *  does not show yet reads `edited` now (not for a suggester, whose words become a plan). */
 function renderTree(): void {
     if (!editor || !projection) return;
     const proj = projection;
@@ -170,7 +143,6 @@ function renderTree(): void {
     const parents = new Set(feats.map(f => f.parent).filter((p): p is string => !!p));
     const byId = new Map(feats.map(f => [f.fid, f]));
     const q = filter.trim().toLowerCase();
-    // With a filter: the matches and the headings they are under.
     const shown = new Set<string>();
     if (q) {
         for (const f of feats) {
@@ -182,13 +154,11 @@ function renderTree(): void {
         foldedOnce = true;
         if (feats.length > LONG_TREE) for (const g of parents) folded.add(g);
     }
-    // A folded group opens by itself around where the reader is, and closes
-    // again when the reader moves on. Pending work does not open it (thirty
-    // proposals would open everything): its mark shows on the group instead.
+    // A folded group opens around the reader, not for pending work (thirty proposals would
+    // open everything): its mark shows on the group instead.
     const wanted = new Set<string>();
     const hereRow = here ? byId.get(here) : undefined;
     for (let p = hereRow?.parent ?? null; p; p = byId.get(p)?.parent ?? null) wanted.add(p);
-    // The reader's branch: where they are, what it sits under, what sits under it.
     const branch = new Set<string>([...wanted, ...(here ? [here] : []), ...feats.filter(f => here && f.parent === here).map(f => f.fid)]);
     // One mark per row, the most pressing: a proposal, your edits, a teammate's, the agent's.
     const markOf = new Map<string, Mark>();
@@ -209,7 +179,6 @@ function renderTree(): void {
     let at: Element | null = rowsBox.firstElementChild;
     for (const f of feats) {
         const group = parents.has(f.fid);
-        // A folded group carries the most pressing mark inside it.
         let m = markOf.get(f.fid)!;
         if (group && closed(f.fid)) for (const d of feats) if (d.fid !== f.fid && under(d, f.fid, byId) && markOf.get(d.fid)!.rank > m.rank) m = markOf.get(d.fid)!;
         const { phase, theirs } = m;
@@ -225,9 +194,6 @@ function renderTree(): void {
             fold.setAttribute('aria-label', closed(f.fid) ? 'Expand' : 'Collapse');
             const fid = f.fid;
             fold.addEventListener('click', ev => { ev.stopPropagation(); toggleFold(fid, ev.altKey); });
-            // The mark's shape says the state, its colour whose: a dot for words
-            // not handed off (blue yours, orange a teammate's), a pull request
-            // for a proposal, a clock while the agent has it.
             const dot = el('span', `codoc-dot codoc-dot-${phase}${theirs ? ' is-theirs' : ''}`);
             dot.title = (m !== markOf.get(f.fid) ? 'Inside: ' : '') + (theirs || PHASE_LABEL[phase]);
             dot.setAttribute('role', 'img');
@@ -238,9 +204,7 @@ function renderTree(): void {
             title.title = f.title;
             row.append(fold, title, dot);
             row.addEventListener('click', () => reveal(fid));
-            // Step the cursor off the row before removing it. `at` walks the
-            // live children and usually points at the row being replaced;
-            // `insertBefore` throws on a reference node that has been removed.
+            // Step `at` off the row first: `insertBefore` throws on a removed reference node.
             if (at === hit?.row) at = at.nextElementSibling;
             hit?.row.remove();
             hit = { key, row };
@@ -254,7 +218,7 @@ function renderTree(): void {
     placeRail();
 }
 
-/** States the agent holds a feature in: handed off, planned, being built. */
+/** Phases in which the agent has the feature. */
 const AGENT = new Set<Phase>(['queued', 'planned', 'realizing']);
 interface Mark { phase: Phase; theirs: string; rank: number }
 const under = (f: OutlineRow, g: string, byId: Map<string, OutlineRow>): boolean => {
@@ -262,7 +226,7 @@ const under = (f: OutlineRow, g: string, byId: Map<string, OutlineRow>): boolean
     return false;
 };
 
-/** The rail's mark beside the reader's row, or beside the folded group it sits in. */
+/** The rail's mark beside the reader's row, or the folded group it sits in. */
 function placeRail(): void {
     let fid = here;
     while (fid && (!rows.get(fid) || rows.get(fid)!.row.classList.contains('is-folded-away'))) fid = parentOf(fid);
@@ -297,13 +261,12 @@ filterBox.addEventListener('keydown', ev => {
     }
 });
 
-/** The heading text of a block's feature, for the ruler's titles. */
 function titleOf(bid: string): string {
     const fid = featureOfBlock(bid) ?? bid;
     return lastOutline.find(f => f.fid === fid)?.title ?? '';
 }
 
-/** The plans in the order their words first appear on the page. */
+/** Open plans in the order their words first appear on the page. */
 function plansInOrder(proj: Projection): string[] {
     const open = new Set(proj.plans.filter(p => p.status === 'open').map(p => p.id));
     const order = new Map(proj.blocks.map((b, i) => [b.id, i]));
@@ -318,8 +281,7 @@ function plansInOrder(proj: Projection): string[] {
     return [...open].sort((a, b) => (first.get(a) ?? Infinity) - (first.get(b) ?? Infinity));
 }
 
-/** The plan under review: its words read a little stronger, and a card under
- *  them says who proposed it and why, with the verdicts. One plan at a time. */
+// The plan under review: its words read stronger, and a card names who proposed it, with the verdicts.
 const currentStyle = el('style');
 document.head.append(currentStyle);
 const planCard = el('div', 'codoc-pop codoc-plan-card');
@@ -327,15 +289,13 @@ planCard.hidden = true;
 planCard.addEventListener('mousedown', ev => ev.preventDefault());
 page.append(planCard);
 
-/** The plan `d` steps after the one under review, in page order. */
 function next(open: string[], d: number): string | null {
     if (!open.length) return null;
     const i = current ? open.indexOf(current) : -1;
     return open[(i < 0 ? (d > 0 ? 0 : open.length - 1) : i + d + open.length) % open.length];
 }
 
-/** A plan's painted words that are drawn: a table has them twice, in its
- *  cells and in its lines, and one of the two is always hidden. */
+/** A plan's visible painted words: a table has them twice, in its cells and its hidden lines. */
 function shownPlanWords(pid: string): HTMLElement[] {
     const all = Array.from(editor?.view.dom.querySelectorAll(`[data-plan=${attr(pid)}]`) ?? []) as HTMLElement[];
     return all.filter(e => e.checkVisibility?.() !== false);
@@ -370,7 +330,6 @@ function drawPlanCard(): void {
                                      button('›', 'Next proposal (⌥])', () => review(next(open, 1), true)));
     const parts: HTMLElement[] = [head];
     if (plan.note) {
-        // A note is Markdown; its `code` is set as code and the backticks dropped.
         const note = el('div', 'codoc-plan-note');
         plan.note.split('`').forEach((t, k) => note.append(k % 2 ? el('span', 'codoc-note-code', t) : t));
         parts.push(note);
@@ -388,13 +347,11 @@ function drawPlanCard(): void {
     placePlanCard();
 }
 
-/** Beside the plan's first words when the page has room for it, as a comment
- *  thread sits; otherwise under its last words, over the page. */
+/** Beside the plan's first words when there is room, else over the page under its last words. */
 window.addEventListener('resize', () => placePlanCard());
 function placePlanCard(): void {
     if (planCard.hidden || !current || !editor) return;
-    // A plan that only sets a field, a kind or a level paints no words: it is
-    // placed by the block it names, else at the top of the view.
+    // A plan that only sets a field, kind or level paints no words: place it by its block.
     const words = shownPlanWords(current);
     const target = projection?.plans.find(p => p.id === current)?.target;
     const named = target ? editor.view.dom.querySelector(`[data-bid=${attr(target)}]`) as HTMLElement | null : null;
@@ -406,7 +363,7 @@ function placePlanCard(): void {
     planCard.classList.toggle('is-side', side);
     if (side) {
         planAbove = null;
-        // Beside the words, below any thread already hung there.
+        // Below any thread already hung there.
         let y = first ? first.top - oy - 4 : page.scrollTop + 16;
         const h = planCard.offsetHeight;
         for (const c of Array.from(page.querySelectorAll('.codoc-card:not([hidden])')) as HTMLElement[]) {
@@ -437,14 +394,12 @@ function renderToolbar(proj: Projection): void {
     const parts: HTMLElement[] = [];
     parts.push(tool('panel-left', '', 'Show or hide the outline', () => toggleOutline()), crumb(), el('span', 'codoc-spacer'), statusBar);
     if (open.length) {
-        // The outline's proposal mark and a count: how many wait, and a click opens the next.
         const plans = tool('git-pull-request', String(open.length), `${open.length === 1 ? 'A proposal waits' : `${open.length} proposals wait`} · open the next (⌥])`,
                            () => review(next(open, 1), true), 'codoc-btn-plan');
         plans.setAttribute('aria-label', `${open.length} proposal${open.length === 1 ? '' : 's'}; show the next`);
         parts.push(plans);
     }
     if (edited && decides()) {
-        // The one action on your own words: their blue dot and how many features hold them.
         const h = tool('send', 'Hand off', `Send your edits to the agent (${shortcut('S')})`, handoffAll, 'codoc-btn-human');
         h.append(el('span', 'codoc-mine-dot'), el('span', 'codoc-count', String(edited)));
         h.setAttribute('aria-label', `Hand off ${edited} feature${edited === 1 ? '' : 's'}`);
@@ -457,8 +412,7 @@ function renderToolbar(proj: Projection): void {
     const more = tool('ellipsis', '', 'More', () => { if (menu) closeMenu(); else openMenu(more); }, 'codoc-more');
     parts.push(more);
     toolbar.replaceChildren(...parts);
-    // Deciding every proposal at once lives in the menu; it is built with the
-    // bar so its buttons exist whether or not the menu is open.
+    // Built with the bar so these buttons exist whether or not the menu is open.
     allButtons = open.length && decides() ? [
         button(`Accept all (${open.length})`, '', () => { closeMenu(); verdicts(open, true); }, 'codoc-menu-item'),
         button(`Reject all (${open.length})`, '', () => { closeMenu(); verdicts(open, false); }, 'codoc-menu-item'),
@@ -469,19 +423,19 @@ let allButtons: HTMLButtonElement[] = [];
 const hiddenAll = el('div');
 hiddenAll.hidden = true;
 document.body.append(hiddenAll);
-/** Removed words are marks with no width; this shows them in place, struck. */
+/** Removed words are zero-width marks; this shows them in place, struck. */
 let showRemoved = false;
+function toggleRemoved(): void {
+    showRemoved = !showRemoved;
+    page.classList.toggle('is-showing-removed', showRemoved);
+}
 
 function openMenu(anchor: HTMLElement): void {
     closeMenu();
     const m = el('div', 'codoc-menu');
     m.append(...allButtons);
-    m.append(button(showRemoved ? 'Hide removed words' : 'Show removed words', '', () => {
-        showRemoved = !showRemoved;
-        page.classList.toggle('is-showing-removed', showRemoved);
-        closeMenu();
-    }, 'codoc-menu-item'));
-    m.append(button('Find', MAC ? '⌘F' : 'Ctrl+F', () => { closeMenu(); editor?.find(false); }, 'codoc-menu-item'));
+    m.append(button(showRemoved ? 'Hide removed words' : 'Show removed words', '', () => { toggleRemoved(); closeMenu(); }, 'codoc-menu-item'));
+    m.append(button('Find', shortcut('F'), () => { closeMenu(); editor?.find(false); }, 'codoc-menu-item'));
     const lang = el('label', 'codoc-menu-item');
     lang.append(el('span', '', 'Language'));
     const pick = el('select', 'codoc-lang');
@@ -498,8 +452,7 @@ function openMenu(anchor: HTMLElement): void {
     menu = m;
 }
 
-/** Where the reader is: the trail of headings over the top of the view. A
- *  click on it is "go to a feature": the outline, its filter ready. */
+/** The trail of headings over the top of the view; a click goes to a feature. */
 function crumb(): HTMLElement {
     const c = el('span', 'codoc-crumb');
     c.title = 'Go to a feature';
@@ -515,7 +468,7 @@ function crumb(): HTMLElement {
 }
 
 function goTo(): void {
-    // A short outline has no filter: the palette finds a feature by name.
+    // A short outline has no filter: use the palette.
     if (filterField.hidden) { openPalette(); return; }
     if (shell.classList.contains('is-bare')) {
         outlineForGoTo = true;
@@ -526,7 +479,6 @@ function goTo(): void {
     filterBox.select();
 }
 
-/** The heading at the top of the view, as the reader scrolls. */
 let spy = 0;
 page.addEventListener('scroll', () => {
     main.classList.toggle('is-scrolled', page.scrollTop > 4);
@@ -534,13 +486,12 @@ page.addEventListener('scroll', () => {
     if (!spy) spy = requestAnimationFrame(() => { spy = 0; spyNow(); });
 }, { passive: true });
 
-/** Which heading is over the top of the view: the trail, the outline's row, the ladder's rung. */
+/** Which heading is over the top of the view, for the trail, the outline and the ladder. */
 function spyNow(): void {
     const top = page.getBoundingClientRect().top + 72;
-    // The headings of whichever page shows: the live one, or a past moment in History.
+    // The live page, or a past moment in History.
     const shown = timeline && !timeline.past.hidden ? timeline.past : editor?.view.dom;
     const heads = Array.from(shown?.querySelectorAll('.codoc-heading') ?? []) as HTMLElement[];
-    // Above the first heading the reader is in the first section.
     let at: string | null = heads[0]?.dataset.bid ?? null;
     for (const h of heads) {
         if (h.getBoundingClientRect().top > top) break;
@@ -555,25 +506,18 @@ function spyNow(): void {
     toolbar.querySelector('.codoc-crumb')?.replaceWith(crumb());
 }
 
-/** Whether this viewer may answer a plan or ask for a build. A hub contributor
- *  with the `suggest` role cannot: the daemon wraps their typing in a plan of
- *  their own and refuses a verdict or a hand-off from them, so the page does
- *  not offer either. */
+/** Whether this viewer may decide plans and hand off; a `suggest` role may not. */
 function decides(): boolean {
     return (typeof status.role === 'string' ? status.role : 'owner') !== 'suggest';
 }
 
-/** Whether the host can run `codoc realize` and open code: VS Code can, the hub
- *  cannot. A host that does not say is taken to be VS Code. */
+/** Whether the host can run `codoc realize` and open code (VS Code, not the hub). */
 function terminal(): boolean {
     return status.terminal !== false;
 }
 
-/** The quiet line in the bar: a notice while one stands, otherwise what the
- *  agent is doing, otherwise nothing. */
+/** A notice while one stands, else whether a build runs and how far along ("2 of 3"). */
 function renderStatus(): void {
-    // The lease's detail is for the terminal; the page says only that a build
-    // runs, and how far along it is when the agent reports it ("2 of 3").
     const progress = /(\d+)\s*(?:of|\/)\s*(\d+)/.exec(String(status.detail ?? ''));
     const building = status.state === 'realizing' ? `Building${progress ? ` · ${progress[1]} of ${progress[2]}` : ''}` : '';
     statusBar.textContent = notice || building;
@@ -612,22 +556,17 @@ function submit(subs: Submission[]): void {
     send({ kind: 'submit', subs });
 }
 
-/** Send `ops` as one new batch, after the editor's queued ops: an anchor may
- *  name `$cid` refs of ops still waiting out the settle, and the daemon
- *  resolves those only in submission order. */
+/** Send `ops` as one batch after the editor's queued ops, whose `$cid` refs they may name. */
 function submitOps(ops: OpBody[]): void {
     editor?.flush();
     const batch = newBatch();
     submit(ops.map(op => ({ cid: newCid(), batch, ...op })));
 }
 
-/** A hand-off of `fid`. No `covers`: the applier fills it with its own
- *  frontier, which includes the ops flushed before it. No `asked` either: that
- *  is for words the person types to go with a hand-off, and the page has none. */
+/** No `covers` (the applier fills its frontier) and no `asked` (the page has no such words). */
 const handoff = (fid: string): OpBody => ({ kind: 'feature.handoff', target: { fid }, payload: {} });
 
-/** Accept or reject plans, in one batch. Accepting also hands off each feature
- *  the plan lists in `hands_off`, so what was accepted gets built. */
+/** Accept or reject plans in one batch; accepting also hands off their `hands_off` features. */
 function verdicts(pids: string[], accept: boolean): void {
     const ops: OpBody[] = pids.map(pid => ({ kind: accept ? 'plan.accept' : 'plan.reject', target: { pid }, payload: {} }));
     if (accept) {
@@ -638,9 +577,7 @@ function verdicts(pids: string[], accept: boolean): void {
     submitOps(ops);
 }
 
-/** Decide the plan under review. The view stays where the person is reading:
- *  the card moves on to the next plan when that plan is already in view, and
- *  otherwise the review ends; the proposals control or ⌥] goes on to it. */
+/** Decide the plan under review; move on only to a next plan already in view, never scrolling. */
 function decide(pid: string, accept: boolean, open: string[]): void {
     const rest = open.filter(p => p !== pid);
     const after = rest[Math.min(Math.max(open.indexOf(pid), 0), rest.length - 1)] ?? null;
@@ -648,7 +585,6 @@ function decide(pid: string, accept: boolean, open: string[]): void {
     review(after && inView(after) ? after : null);
 }
 
-/** Whether any of a plan's words are on screen now. */
 function inView(pid: string): boolean {
     const box = page.getBoundingClientRect();
     return Array.from(editor?.view.dom.querySelectorAll(`[data-plan=${attr(pid)}]`) ?? []).some(e => {
@@ -657,9 +593,7 @@ function inView(pid: string): boolean {
     });
 }
 
-/** Build it: hand the thread's feature off, and run the build where there is a
- *  terminal. The thread itself is the request: an open comment reaches the
- *  agent's directive through the comment kind. */
+/** Hand the thread's feature off and build it; the open thread itself is the request. */
 function buildThread(t: Thread): void {
     const fid = featureOfBlock(t.anchor);
     if (!fid) return;
@@ -677,8 +611,7 @@ function featureOfBlock(bid: string): string | null {
     return null;
 }
 
-/** The `edited` features with this viewer's own edits: what ⌘S hands off. A
- *  teammate's unsent edits go out with their own ⌘S. */
+/** The `edited` features with this viewer's own edits: what ⌘S hands off. */
 function mine(proj: Projection): string[] {
     return Object.keys(proj.phases).filter(fid => proj.phases[fid] === 'edited' && !theirEdits(proj, fid, actor));
 }
@@ -693,10 +626,9 @@ function select(fid: string): void {
     rowsBox.querySelectorAll('.codoc-row').forEach(r => r.classList.toggle('is-selected', (r as HTMLElement).dataset.fid === fid));
 }
 
-/** An outline row was clicked: bring its heading to the top of the view. */
+/** Bring a feature's heading to the top of the view. */
 function reveal(fid: string): void {
     select(fid);
-    // In History a past moment may show instead of the live page: its heading.
     const shown = timeline && !timeline.past.hidden ? timeline.past : editor?.view.dom;
     const dom = shown?.querySelector(`[data-bid=${attr(fid)}]`) as HTMLElement | null | undefined;
     if (!dom) return;
@@ -705,14 +637,13 @@ function reveal(fid: string): void {
     else if (window.matchMedia?.('(max-width: 879px)').matches) shell.classList.add('is-bare');
 }
 
-/** Undo or redo: ask for the history window; `Undo.onHistory` answers when it arrives. */
+/** `Undo.onHistory` answers when the history window arrives. */
 function askUndo(redo: boolean): void {
     editor?.flush();
     undo.ask(redo);
     send({ kind: 'history' });
 }
 
-/** Start a thread on the selected words. */
 function comment(): void {
     const a = editor?.selectionAnchor();
     if (!a) { notify('Select the words to comment on'); return; }
@@ -726,14 +657,12 @@ document.addEventListener('keydown', ev => {
     if (mod && k === 's') { ev.preventDefault(); handoffAll(); }
     else if (mod && k === 'z') { ev.preventDefault(); askUndo(ev.shiftKey); }
     else if (mod && k === 'y') { ev.preventDefault(); askUndo(true); }
-    // `/` outside anything typed into goes to the outline's filter, as on a docs site.
     else if (ev.key === '/' && !mod && !filterField.hidden && !(ev.target as HTMLElement).closest?.('input, textarea, select, [contenteditable="true"]')) {
         ev.preventDefault(); goTo();
     }
     else if (mod && k === 'f') { ev.preventDefault(); editor?.find(ev.altKey); }
     else if (mod && k === 'h') { ev.preventDefault(); editor?.find(true); }
-    // VS Code acts on every key pressed in its webview, so there these two
-    // arrive as messages from codoc's own keybindings (⌘\, ⌘⇧O) instead.
+    // VS Code acts on every key pressed in a webview, so there these arrive as messages instead.
     else if (mod && k === '\\' && !terminal()) { ev.preventDefault(); toggleOutline(); }
     else if (mod && k === 'k' && !terminal() && !ev.defaultPrevented && !ev.shiftKey && !ev.altKey) { ev.preventDefault(); openPalette(); }
     else if (mod && ev.shiftKey && k === 'o' && !terminal()) { ev.preventDefault(); openPalette(); }
@@ -745,7 +674,7 @@ document.addEventListener('keydown', ev => {
     else if (ev.key === 'Escape' && !ev.defaultPrevented) { closeMenu(); if (current) review(null); }
 });
 
-/** Everything the palette offers: what can be done now, then every feature. */
+/** What can be done now, then every feature. */
 function paletteEntries(): Entry[] {
     const proj = projection;
     if (!proj) return [];
@@ -762,8 +691,8 @@ function paletteEntries(): Entry[] {
         out.push({ label: 'Build now', run: () => send({ kind: 'realize' }) });
     }
     out.push({ label: history ? 'Close History' : 'History', run: toggleHistory });
-    out.push({ label: showRemoved ? 'Hide removed words' : 'Show removed words', run: () => { showRemoved = !showRemoved; page.classList.toggle('is-showing-removed', showRemoved); } });
-    out.push({ label: 'Comment on the selected words', detail: MAC ? '⌥⌘M' : 'Ctrl+Alt+M', run: comment });
+    out.push({ label: showRemoved ? 'Hide removed words' : 'Show removed words', run: toggleRemoved });
+    out.push({ label: 'Comment on the selected words', detail: COMMENT_KEY, run: comment });
     out.push({ label: 'Find', detail: shortcut('F'), run: () => editor?.find(false) });
     out.push({ label: shell.classList.contains('is-bare') ? 'Show the outline' : 'Hide the outline', detail: shortcut('\\'), run: () => toggleOutline() });
     const byId = new Map(lastOutline.map(f => [f.fid, f]));
@@ -779,14 +708,14 @@ function openPalette(): void {
     palette.show(paletteEntries);
 }
 
-// The selection's own bar: Comment, over the words.
+// The selection bubble: Comment, over the words.
 const bubble = el('div', 'codoc-pop codoc-bubble');
 bubble.hidden = true;
-bubble.append(button('Comment', `Comment on these words (${MAC ? '⌥⌘M' : 'Ctrl+Alt+M'})`, comment));
+bubble.append(button('Comment', `Comment on these words (${COMMENT_KEY})`, comment));
 bubble.addEventListener('mousedown', ev => ev.preventDefault());
 page.append(bubble);
 function placeBubble(): void {
-    // Only a selection in the document: not one left behind while the person types in a card.
+    // Not a selection left behind while the person types in a card.
     const inDoc = !!editor && editor.view.dom.contains(document.activeElement);
     const a = editor && inDoc && !history ? editor.selectionAnchor() : null;
     const sel = window.getSelection();
@@ -801,15 +730,14 @@ page.addEventListener('mouseup', () => setTimeout(placeBubble, 0));
 document.addEventListener('keyup', ev => { if (ev.shiftKey || ev.key === 'Shift') placeBubble(); else bubble.hidden = true; });
 page.addEventListener('mousedown', ev => { if (!bubble.contains(ev.target as Node)) bubble.hidden = true; endGoTo(); });
 
-/** Who did it: a small card over a painted run, a removal or a heading's
- *  ring, after the pointer rests on it. Never while typing. */
+// Who did it: a hover card over a painted run or a removal, never while typing.
 const tip = el('div', 'codoc-pop codoc-tip');
 tip.hidden = true;
 tip.setAttribute('role', 'tooltip');
 page.append(tip);
 let tipTimer: number | undefined;
 let typedAt = 0;
-// Typing (a key that writes or removes) holds the card back; moving the caret does not.
+// A key that writes or removes holds the card back; moving the caret does not.
 document.addEventListener('keydown', ev => {
     if (ev.key.length === 1 || ev.key === 'Backspace' || ev.key === 'Delete' || ev.key === 'Enter') typedAt = Date.now();
     hideTip();
@@ -827,7 +755,7 @@ main.addEventListener('mouseover', ev => {
 main.addEventListener('mouseout', ev => { if (!(ev.relatedTarget as HTMLElement | null)?.closest?.('[data-tip]')) hideTip(); });
 
 function showTip(t: HTMLElement): void {
-    // The plan under review already has its card open, saying the same.
+    // The plan under review already has its card saying the same.
     if (current && t.dataset.plan === current) { hideTip(); return; }
     const gone = t.querySelector('.codoc-gone')?.textContent ?? '';
     tip.replaceChildren(el('div', '', t.dataset.tip ?? ''));
@@ -838,8 +766,7 @@ function showTip(t: HTMLElement): void {
     tip.hidden = false;
 }
 
-// The same card for the keyboard: the caret resting inside someone else's
-// change (a teammate's words, a proposal, what the code wrote) says whose it is.
+// The same card for the caret resting inside someone else's change.
 let restTimer: number | undefined;
 document.addEventListener('selectionchange', () => {
     window.clearTimeout(restTimer);
@@ -852,15 +779,14 @@ document.addEventListener('selectionchange', () => {
     }, 400);
 });
 
-/** The ruler's ticks, the margin's threads: both read the projection and the open threads. */
 function renderSide(proj: Projection): void {
     margin?.update(proj);
-    // A note asks for nothing, so it is no tick on the ruler.
+    // A note asks for nothing, so it gets no tick.
     const notes = threadsOf(proj).filter(t => t.status === 'open' && t.scope !== 'note').map(t => t.anchor);
     ruler.set(ticksOf(proj, actor, notes));
 }
 
-/** A citation's code, read by the host; the hub cannot read code, and answers nothing. */
+/** A citation's code, read by the host; the hub cannot read code. */
 const peeks = new Map<string, (p: Peek | null) => void>();
 function peek(symbol: string): Promise<Peek | null> {
     if (!terminal()) return Promise.resolve(null);
@@ -874,11 +800,8 @@ function peek(symbol: string): Promise<Peek | null> {
 
 // ── messages ─────────────────────────────────────────────────────────────────
 window.addEventListener('message', (ev: MessageEvent<HostToPage>) => {
-    // On the hub this is an ordinary browser tab, and an opener can post into
-    // it: a crafted `history` while an undo is pending would make the page
-    // submit the sender's ops under the viewer's own session. The page's own
-    // messages come from this window (the hub shim relays them with
-    // `window.postMessage`) or, in a VS Code webview, from the frame that hosts it.
+    // On the hub an opener can post into this tab: a crafted `history` during an undo would
+    // submit the sender's ops as the viewer. Only this window or the hosting frame may.
     if (ev.origin && ev.origin !== window.location.origin && ev.source !== window.parent) return;
     const m = ev.data;
     switch (m.kind) {
@@ -910,19 +833,15 @@ window.addEventListener('message', (ev: MessageEvent<HostToPage>) => {
                     submit: submitOps,
                     build: buildThread,
                     newBid,
-                    featureOf: featureOfBlock,
                     me: () => ({ actor, decides: decides() }),
                 });
                 requestAnimationFrame(() => paint('the trail', spyNow));
-                // The face loads after the first layout; what was placed by the
-                // fallback's line breaks (threads, the ruler) is placed again.
+                // The font loads after the first layout: place threads and the ruler again.
                 void document.fonts?.ready.then(() => window.dispatchEvent(new Event('resize')));
             } else {
                 paint('the document', () => editor!.adopt(proj));
             }
-            // Each pane is its own view of the one projection and is drawn
-            // under `paint`, so a throw in one does not stop the others from
-            // following the store.
+            // Each pane under `paint`, so a throw in one does not stop the others.
             paint('the outline', renderTree);
             paint('the bar', () => { renderToolbar(proj); renderStatus(); });
             paint('the margin', () => { renderSide(proj); drawPlanCard(); });

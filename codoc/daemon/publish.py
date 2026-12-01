@@ -1,31 +1,9 @@
-"""The derived files an applier writes after a turn (docs/model.md, Derived views).
+"""The derived files an applier writes after a turn: tree.codoc, projection.json,
+history.json, realize.md and status.json (docs/model.md, 8. Derived views).
 
-    tree.codoc        the Markdown export
-    projection.json   what the editor and the hub render
-    history.json      the timeline window: the last ops, each touched block's
-                      text after them, and their recorded inverses
-    realize.md        the queued directives, as the realizing agent reads them
-    status.json       {state, pending, detail, head, at, actor, doc_language}:
-                      actor is the person at this machine, the one the editor
-                      writes as; doc_language is the tag this process writes
-                      prose in (``workspace_doc_language``), which the editor
-                      and the hub show. A realizing lease adds {owner, pid,
-                      renewed}
-
-All derived, all regenerable, all written atomically. Nothing here is read
-back by the calculus. ``status.json`` keeps one input the store does not hold:
-the realizing lease. A realize pass takes it with ``write_realizing``, which
-stamps ``renewed``. A lease that names its process holds while that process
-lives, for at most an hour after its last renewal; one that names none lapses
-``REALIZING_LEASE_SECONDS`` after its last renewal (``realizing_is_fresh``).
-
-A ``Publisher`` memoizes the per-block and per-feature views on the cache keys
-of docs/model.md (Cache keys), so a settle in one paragraph re-renders that
-paragraph and not the tree, and a move re-derives the features it changed and
-not every feature. The memo is a pure-function cache: every key is built from
-what the view reads, so a cold ``publish()`` and a warm one write the same
-bytes (a property test).
-"""
+None is read back by the calculus. ``status.json`` also holds the realizing lease, the
+one input the store does not hold. ``Publisher`` memoizes views on the cache keys of
+docs/model.md (Cache keys): a cold and a warm publish write the same bytes."""
 from __future__ import annotations
 
 import json
@@ -48,13 +26,9 @@ from codoc.workspace.layout import EXPORT, HISTORY, PROJECTION, REALIZE, STATUS,
 
 HISTORY_WINDOW = 200
 REALIZING_LEASE_SECONDS = 300            # a lease that names no process lapses this long after its last renewal
-# A lease that names its process holds while that process lives, up to this
-# long after its last renewal: a pass that died long ago may have left a pid
-# another process now has. A live pass renews it with every progress report.
+# Capped even while the pid lives: a pass that died long ago may have left a pid another process now has.
 REALIZING_PID_LEASE_SECONDS = 3600
-# A realize pass names itself in status.json (``owner``) and in the environment
-# of the agent it starts, so that agent does not read the lease of the pass it
-# belongs to as another pass's and stand down.
+# So the agent a realize pass starts does not take its own pass's lease for another's and stand down.
 REALIZE_OWNER_ENV = "CODOC_REALIZE_OWNER"
 
 
@@ -69,7 +43,6 @@ class Publisher:
     _claims: dict[str, tuple] = field(default_factory=dict)     # fid -> (key, claims)
     _written: tuple | None = None                               # (store.pos, lease fresh, language)
 
-    # ── cache keys ─────────────────────────────────────────────────────────
     @staticmethod
     def _entry_key(store: Store, bid: str) -> tuple:
         return (store.block_head.get(bid, 0),)
@@ -80,14 +53,9 @@ class Publisher:
 
     @staticmethod
     def _feature_keys(store: Store, realizing: set[str]) -> dict[str, tuple]:
-        """Every live feature's key (docs/model.md, Cache keys), in one walk
-        over the order: the ids of ``body(f)`` in order, the largest
-        ``block_head`` over them and over the blocks removed from its
-        description (``store.removed``), whether the next live heading is
-        deeper (with ``f``'s bindings, which its head covers, that is
-        ``Store.is_group``), the plans head, the plans offered for a verdict,
-        and whether ``f`` is realizing. Where the feature sits is not in it: a
-        move re-derives the features whose body it changed."""
+        """Every live feature's key (docs/model.md, Cache keys), in one walk over the order.
+
+        Where a feature sits is not in its key: a move re-derives only the features whose body changed."""
         heads, removed = store.block_head, store.removed
         offered = tuple(sorted(p.id for p in offered_plans(store)))
         keys: dict[str, tuple] = {}
@@ -124,7 +92,6 @@ class Publisher:
             return phase(store, fid, realizing, who), who
         return self._memo(self._phases, key, fid, compute)
 
-    # ── views ──────────────────────────────────────────────────────────────
     def phases(self, store: Store, realizing: set[str] = frozenset(), keys: dict[str, tuple] | None = None) -> dict[str, str]:
         keys = keys if keys is not None else self._feature_keys(store, realizing)
         return {fid: self._phase(store, fid, key, realizing)[0] for fid, key in keys.items()}
@@ -142,14 +109,10 @@ class Publisher:
         return export_markdown(store, spec=lambda s, b: self._memo(
             self._specs, self._spec_key(s, b.id), b.id, lambda: export_spec(s, b)))
 
-    # ── files ──────────────────────────────────────────────────────────────
     def publish(self, store: Store, *, force: bool = False) -> dict:
-        """Write every derived file. Returns the status. While another pass
-        holds the realizing lease, every queued feature reads as being built.
-        Nothing is written when neither the store nor the lease has moved since
-        the last publish, unless ``force`` (a rebuild can change the tree
-        without changing the op count). A new language is a move: it changes
-        ``status.json`` and the queue."""
+        """Write every derived file and return the status; skipped when store, lease and language are unchanged.
+
+        ``force``: a rebuild can change the tree without changing the op count."""
         fresh = realizing_is_fresh(self.codoc_dir)
         lang = workspace_doc_language(self.codoc_dir)
         stamp = (store.pos, fresh, lang.code)
@@ -172,7 +135,7 @@ class Publisher:
         return status
 
     def invalidate(self) -> None:
-        """Forget everything (a rebuild replaced the store)."""
+        """Forget everything: a rebuild replaced the store."""
         self._entries.clear()
         self._specs.clear()
         self._phases.clear()
@@ -188,13 +151,7 @@ def read_status(codoc_dir: str | Path) -> dict:
 
 
 def realizing_is_fresh(codoc_dir: str | Path, now: float | None = None) -> bool:
-    """Whether another realize pass holds the lease: ``status.json`` says
-    ``realizing``, a queue is still there, and the holder is alive. A lease
-    that names the process holding it (``pid``) is alive while that process
-    is, within ``REALIZING_PID_LEASE_SECONDS`` of its last renewal
-    (``renewed``); one that names none lapses ``REALIZING_LEASE_SECONDS``
-    after it. A lease with no ``renewed`` has lapsed. A lease this process's
-    own pass took (``REALIZE_OWNER_ENV`` names its owner) does not count."""
+    """Whether another realize pass holds a live lease (this process's own pass, ``REALIZE_OWNER_ENV``, does not)."""
     path = Path(codoc_dir) / STATUS
     try:
         d = json.loads(path.read_text(encoding="utf-8"))
@@ -213,10 +170,9 @@ def realizing_is_fresh(codoc_dir: str | Path, now: float | None = None) -> bool:
 
 def write_realizing(codoc_dir: str | Path, *, pending: int | None = None, detail: str | None = None,
                     owner: str | None = None, pid: int | None = None) -> dict:
-    """Take or renew the realizing lease: set ``state: realizing`` and
-    ``renewed`` (now) in ``status.json`` and leave the fields not named as they
-    are. ``pid`` names the process doing the work, which keeps the lease while
-    it lives; without one, renewing is what keeps it."""
+    """Take or renew the realizing lease in ``status.json``, leaving fields not named as they are.
+
+    With ``pid`` the lease holds while that process lives; without one, only renewing keeps it."""
     d = read_status(codoc_dir)
     d["state"] = "realizing"
     d["renewed"] = time.time()
@@ -236,9 +192,7 @@ def renew_realizing(codoc_dir: str | Path) -> bool:
 
 
 def store_state(store: Store, phases: dict[str, str]) -> tuple[str, int, str]:
-    """``(state, pending, detail)`` as the store has it: queued hand-offs
-    first, then features with unsent edits, then plans awaiting a verdict.
-    ``phases`` is every feature's phase."""
+    """``(state, pending, detail)``: queued hand-offs first, then unsent edits, then plans awaiting a verdict."""
     q = queued(store)
     edited = sum(1 for p in phases.values() if p == "edited")
     plans = len(offered_plans(store))
@@ -253,11 +207,10 @@ def store_state(store: Store, phases: dict[str, str]) -> tuple[str, int, str]:
 
 def write_status(codoc_dir: str | Path, store: Store, *, phases: dict[str, str] | None = None,
                  detail: str = "") -> dict:
-    """Derive the workspace state and write it. A fresh realizing lease is
-    left as it is, so the page shows the build until the pass ends. Only a
-    changed language is written into it, so the page shows the language the
-    daemon writes in during a build. ``renewed`` is never touched here, so a
-    pass that died lets the lease lapse however often anything publishes."""
+    """Derive the workspace state and write it.
+
+    A fresh realizing lease is kept but for a changed language, and ``renewed`` is never
+    touched here, so a dead pass's lease lapses however often anything publishes."""
     path = Path(codoc_dir) / STATUS
     if realizing_is_fresh(codoc_dir):
         d = read_status(codoc_dir)
@@ -276,6 +229,5 @@ def write_status(codoc_dir: str | Path, store: Store, *, phases: dict[str, str] 
 
 
 def publish(codoc_dir: str | Path, store: Store, *, root_dir: str = ".") -> dict:
-    """One-shot publish for a process that holds no ``Publisher`` (the CLI, a
-    client applying without a daemon)."""
+    """One-shot publish for a process that holds no ``Publisher``."""
     return Publisher(Path(codoc_dir), root_dir).publish(store, force=True)

@@ -1,10 +1,8 @@
-"""`codoc validate-logs`: checks a foreign log before it is merged (docs/concurrency.md, Roles and authority).
-
-Replay honours the answer a log records, which makes the file a capability:
-this is what reads a pull request's session logs before they are merged.
-"""
+"""`codoc validate-logs`: a pull request's session logs, checked before they are merged."""
 import json
 import shutil
+
+import pytest
 
 from codoc.calculus import ops as K
 from codoc.workspace import Roles, Workspace
@@ -12,7 +10,7 @@ from codoc.workspace import log as L
 from codoc.workspace import inbox as I
 from codoc.workspace.inbox import Submission
 from codoc.workspace.snapshot import write_snapshot
-from codoc.workspace.validate import Finding, refused_ops, validate_logs
+from codoc.workspace.validate import Finding, base_records, changed_logs, refused_ops, validate_logs
 from tests.helpers import H, seed, write_roles
 
 
@@ -40,18 +38,15 @@ def test_a_forged_verdict_in_a_pull_requests_log_is_refused(tmp_path):
     ws.close()
     path = L.list_sessions(cd)[0]
     roles = Roles.load(cd)
-    assert validate_logs([path], roles=roles) == []          # as written, it is honest
+    assert validate_logs([path], roles=roles) == []
     _forge(path, bad.id)
     found = validate_logs([path], roles=roles)
     assert len(found) == 1 and "refuses it" in found[0].reason, found
-    # and the rebuild would have taken it, which is why the door exists
     assert Workspace(cd, readonly=True).store.plans[pid].status == "accepted"
 
 
 def test_a_git_person_outside_the_table_writes_the_trunk_and_a_hub_sign_in_does_not(tmp_path):
-    """A teammate who pushes to the repository (`human:<email>`) is an owner
-    whether or not the table names them, so their pushed trunk edit is not a
-    finding. A hub sign-in the table does not name is a suggester."""
+    """A teammate who can push is an owner whether or not the table names them; a hub sign-in is not."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed(ws)
@@ -84,9 +79,7 @@ def test_a_suggesters_op_on_a_plan_the_pull_request_opens_is_fine(tmp_path):
 
 
 def test_an_op_under_a_plan_after_its_verdict_is_refused(tmp_path):
-    """Bob writes under his plan, the owner rejects it, Bob writes under it
-    again. The applier refused the second write; a log that drops that
-    conflict is caught."""
+    """Bob writes under his plan after it was rejected; a log that drops that conflict is caught."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     write_roles(cd, {"human:gh:bob": "suggest"})
@@ -112,9 +105,7 @@ def test_an_op_under_a_plan_after_its_verdict_is_refused(tmp_path):
 
 
 def test_a_withdraw_carrying_forged_steps_does_nothing_on_rebuild(tmp_path):
-    """A machine may withdraw its own empty plan, so the door passes the op;
-    the steps a log adds to it are not read, since a rebuild computes what a
-    verdict does from the plan. So the door needs no rule for them."""
+    """Steps a log adds to a withdrawal are not read: a rebuild computes a verdict from the plan."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed(ws)
@@ -139,18 +130,13 @@ def test_a_withdraw_carrying_forged_steps_does_nothing_on_rebuild(tmp_path):
     store = Workspace(cd, readonly=True).store
     assert store.blocks["h1"].live and store.blocks["p1"].text().live_text() == "Retries once."
     assert "c.py::send" in store.bindings and store.plans[pid].status == "rejected"
-    # Naming a folded verdict is a snapshot's to do, and is caught.
     forge(verdict=words.id)
     found = validate_logs([path], roles=Roles.load(cd))
     assert len(found) == 1 and "only a snapshot writes" in found[0].reason, found
 
 
 def test_a_withdrawal_is_judged_against_the_plan_as_it_stood_then(tmp_path):
-    """Taking back your own plan is allowed while it is open and nothing has
-    been written into it, so that is what the door asks, as of the reject's
-    clock. Asked of the end state, the plan is rejected by then and an
-    honest withdrawal is reported; asked of the plans the files open, a
-    forged reject of a plan with words in it passes."""
+    """A withdrawal is judged as of the reject's clock: honest passes, one of a plan with words does not."""
     cd = tmp_path / "a" / ".codoc"
     ws = Workspace(cd); seed(ws)
     pid = ws.open_plan(actor="agent:x", kind="edit", target="p1")
@@ -190,7 +176,6 @@ def test_a_snapshot_and_a_far_future_stamp_are_refused(tmp_path):
     snap = L.list_snapshots(cd)[0]
     found = validate_logs([snap], roles=Roles.load(cd))
     assert len(found) == 1 and "only the workspace that folds its own log" in found[0].reason
-    # a stamp a year out drags every clock that observes it
     ws2 = Workspace(cd)
     seed(ws2)
     ws2.close()
@@ -200,8 +185,6 @@ def test_a_snapshot_and_a_far_future_stamp_are_refused(tmp_path):
 
 
 def test_rebuild_counts_what_the_table_would_refuse_today(tmp_path):
-    """A demotion never deletes what somebody wrote, so this is a signal the
-    maintainer reads, never a gate the rebuild enforces."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     write_roles(cd, {"human:gh:alice": "maintainer"})
@@ -217,10 +200,7 @@ def test_rebuild_counts_what_the_table_would_refuse_today(tmp_path):
 
 
 def test_rebuild_does_not_count_a_machines_honest_withdrawal(tmp_path):
-    """`_withdraw_if_empty` rejects a plan nothing landed under, as its
-    opener. Judged against the final store the plan is rejected, so the table
-    would refuse a machine's reject; judged as the plan stood, as
-    `validate_logs` judges it, it is the allowed withdrawal."""
+    """`_withdraw_if_empty`'s reject is judged as the plan stood, an allowed withdrawal."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed(ws)
@@ -238,10 +218,7 @@ def test_a_finding_reads_as_a_place_and_a_reason():
 
 
 def test_the_door_accepts_a_contributors_own_words_delete_and_their_own_comment(tmp_path):
-    """A suggester's delete of their own words rides in their plan, and the
-    policy reads plans, which validation has; the comment rule reads the blocks
-    the files themselves add. A pull request from a contributor who corrected a
-    word or commented therefore passes."""
+    """A contributor who corrected their own word and commented passes."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed(ws)
@@ -267,11 +244,8 @@ def test_the_door_accepts_a_contributors_own_words_delete_and_their_own_comment(
 
 
 def test_the_door_reads_a_comment_the_checked_files_add_as_its_authors(tmp_path):
-    """A contributor's clone: the comment blocks their session adds are not in
-    the store it is checked against, so the view builds them from their
-    ``block.add``, with who added each and where it ranks. Bob's body and his
-    resolve of the thread he started pass, although Al's later reply has the
-    id that sorts first."""
+    """Comment blocks the checked session adds are read from their ``block.add``: Bob may resolve the thread
+    he started, though Al's later reply has the id that sorts first."""
     cd = tmp_path / "a" / ".codoc"
     ws = Workspace(cd)
     seed(ws)
@@ -315,14 +289,12 @@ def _git_workspace(tmp_path):
 
 
 def test_a_session_file_read_against_the_merge_base_with_a_torn_tail_cut_is_not_reported(tmp_path):
-    """Main grew the file after the branch forked, and the branch's daemon cut
-    a torn last line main committed: neither rewrites anything."""
-    from codoc.workspace.validate import base_records
+    """Main grew the file after the fork, and the branch cut a torn last line: neither rewrites anything."""
     git, cd, session, _ = _git_workspace(tmp_path)
     session.write_text(session.read_text() + '{"torn')
     git("commit", "-qam", "torn tail")
     git("checkout", "-qb", "pr")
-    session.write_text(session.read_text().rsplit("\n", 1)[0] + "\n")     # what Daemon.__init__ does
+    session.write_text(session.read_text().rsplit("\n", 1)[0] + "\n")     # as Daemon.__init__ cuts it
     git("commit", "-qam", "cut")
     git("checkout", "-q", "main")
     session.write_text(session.read_text() + '\n{"later": 1}\n')               # main appends after the tear
@@ -332,7 +304,6 @@ def test_a_session_file_read_against_the_merge_base_with_a_torn_tail_cut_is_not_
 
 
 def test_a_removed_session_file_is_reported(tmp_path):
-    from codoc.workspace.validate import changed_logs
     git, cd, session, _ = _git_workspace(tmp_path)
     git("checkout", "-qb", "pr")
     (cd / "log" / "archive").mkdir()
@@ -343,32 +314,25 @@ def test_a_removed_session_file_is_reported(tmp_path):
 
 
 def test_a_base_git_cannot_diff_against_fails_the_check(tmp_path):
-    """A missing base (no `origin` remote) would check nothing; that is not a
-    pass, and the message says what to do."""
-    import pytest
-    from codoc.workspace.validate import changed_logs
+    """A missing base would check nothing, which is not a pass."""
     _git_workspace(tmp_path)
     with pytest.raises(ValueError, match="does not exist in this repository; pass --base <branch>"):
         changed_logs(tmp_path, "origin/main")
 
 
 def test_a_session_file_that_rewrites_its_merge_base_is_reported(tmp_path):
-    """A pull request may only append to a session file. One that edits a
-    recorded answer is reported, and the base version is the record."""
-    from codoc.workspace.validate import base_records
+    """A session file that edits a recorded answer is reported; the base version is the record."""
     git, cd, session, ins = _git_workspace(tmp_path)
-    lines = session.read_text().splitlines()            # the PR rewrites a recorded answer in place
+    lines = session.read_text().splitlines()
     lines = [json.dumps({**json.loads(x), "conflict": "malformed"}) if json.loads(x).get("id") == ins.id else x for x in lines]
     session.write_text("\n".join(lines) + "\n")
     recorded, found = base_records(tmp_path, "HEAD", [session], L.list_sessions(cd))
     assert len(found) == 1 and "only appended to" in found[0].reason
-    assert next(o for o in recorded if o.id == ins.id).conflict is None     # the base's answer is the record
+    assert next(o for o in recorded if o.id == ins.id).conflict is None
 
 
 def test_a_backdated_withdrawal_of_a_plan_with_words_is_refused(tmp_path):
-    """A pull request adds Bob's reject of his accepted plan, stamped between
-    its open and his insert. Judged on the writers' own records, the plan had
-    words, so the reject is no withdrawal and his role refuses it."""
+    """Bob's reject of his accepted plan, backdated before his insert, is refused: the plan had words."""
     from codoc.workspace.clock import fmt, parse
     bob = "human:gh:bob"
     cd = tmp_path / ".codoc"

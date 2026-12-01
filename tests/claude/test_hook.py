@@ -1,6 +1,4 @@
-"""The Claude Code hook: a turn that reported some queued items but not all is
-asked once to report or explain the rest, and a turn with no daemon settles
-when it ends."""
+"""The Claude Code hook: asking once about unreported hand-offs, and settling with no daemon."""
 import json
 import os
 import subprocess
@@ -54,9 +52,7 @@ def test_a_turn_that_never_touched_the_queue_or_reported_all_of_it_just_ends(tmp
 
 
 def test_a_citation_from_an_earlier_turn_does_not_ask_about_this_one(tmp_path, capsys):
-    """The inbox is never truncated and the last turn's citations stay in
-    activity.json until the next turn opens. A turn that touched nothing in
-    the queue just ends."""
+    """Last turn's citations stay in activity.json until the next opens; a turn touching no queued item ends."""
     cd = _setup(tmp_path, ["s:1"], open_=False)
     I.submit(cd, "agent-claude-code", [I.Submission(cid="c1", kind="bind.attach", target={}, payload={},
                                                     caused_by="s:1")])
@@ -67,10 +63,7 @@ def test_a_citation_from_an_earlier_turn_does_not_ask_about_this_one(tmp_path, c
 
 
 def test_a_turn_with_no_daemon_settles_what_it_cited_when_it_ends(tmp_path, monkeypatch, capsys):
-    """With no daemon the MCP server applies, and every write of the turn lands
-    while its epoch is open, so none settles. The Stop hook starts a process
-    that settles once the epoch is closed, so the next prompt is not told to
-    build the item again."""
+    """Every MCP write of the turn landed under the open epoch, so the Stop hook starts a process that settles."""
     root = Path(__file__).resolve().parents[2]
 
     def run_now(argv, **_):
@@ -100,8 +93,6 @@ def test_a_turn_with_no_daemon_settles_what_it_cited_when_it_ends(tmp_path, monk
 
 
 def test_the_queue_a_prompt_announced_is_not_announced_again_as_growth(tmp_path, capsys):
-    """The prompt tells the session what is queued. Its first tool call stays
-    quiet about it; a hand-off added while the agent works is announced."""
     cd = _setup(tmp_path, [], open_=False)
     hook.handle_user_prompt({"session_id": "a"}, cd)
     assert "2 hand-off(s)" in capsys.readouterr().out

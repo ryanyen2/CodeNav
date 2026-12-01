@@ -14,8 +14,7 @@ const paintsIn = (m: Mounted, bid: string) =>
 const ink = (bid: string, end: number, stage: 'unsent' | 'sent' = 'unsent'): Claim =>
     ({ bid, path: 'text', start: 0, end, channel: 'human', stage, actor: 'human:a', text: '' });
 
-// A block's paints are its feature's claims, so a projection that moves a block
-// to another feature has to redraw the blocks whose feature changed.
+// A block's paints are its feature's claims, so a move to another feature redraws it.
 describe('paints after a structural gesture', () => {
     it('ink the paragraph an Enter created', () => {
         const m = mount([block('h', 'heading', 'T'), block('p1', 'paragraph', 'one two')], { claims: { h: [ink('p1', 7)] } });
@@ -77,8 +76,7 @@ describe('paints after a structural gesture', () => {
     });
 });
 
-// A block with unanswered words differs from the projection's text, and its
-// paints sit on the characters the claims name, not at the claims' offsets.
+// With unanswered words, paints sit on the characters the claims name, not at their offsets.
 describe('paints on a block with words the daemon has not answered', () => {
     const cut: Claim = { bid: 'p', path: 'text', start: 5, end: 9, channel: 'plan', stage: 'removed', actor: 'agent:x', text: 'this', plan: 'pl' };
     const plans = [{ id: 'pl', actor: 'agent:x', kind: 'edit', target: 'p', note: '', status: 'open' }];
@@ -92,8 +90,7 @@ describe('paints on a block with words the daemon has not answered', () => {
         expect(struck(m)).toEqual(['this']);
     });
 
-    // A click just past the words leaves the caret at their edge, outside
-    // the paint; the plan is still the one under the caret.
+    // A click just past the words leaves the caret outside the paint, still on the plan.
     it('name their plan with the caret inside them or at either edge', () => {
         const seen: (string | null)[] = [];
         const m = mount([block('h', 'heading', 'T'), block('p', 'paragraph', 'keep this maybe')], { plans, claims: { h: [cut] } },
@@ -113,9 +110,7 @@ describe('paints on a block with words the daemon has not answered', () => {
     });
 });
 
-// The words a person types are ink from the keystroke, not from the projection
-// that answers it: an underline that arrived half a second later would flicker
-// in under every word.
+// Typing is inked from the keystroke, not half a second later from the projection.
 describe('ink on words the daemon has not answered yet', () => {
     const inked = (m: Mounted, bid: string) =>
         Array.from((m.view.dom.querySelector(`[data-bid="${bid}"]`) as HTMLElement).querySelectorAll('.codoc-ink-unsent')).map(e => e.textContent).join('');

@@ -1,15 +1,5 @@
-"""``Kind``: the declaration of a source or plugin block kind, and the registry.
-
-A kind declares the layout a new block gets (which content fields are
-attributed ``Text``, whether it sits in the reading flow, whether the export
-writes it), a schema for the other fields, and up to three codecs:
-
-    lift(ctx)              code → content; read-only on code; idempotent; run by the loop
-    lower(old, new, ctx)   content → a directive line, or None; run when a hand-off renders
-    consult(content)       what the realizing agent reads before implementing
-
-A kind never produces ops; ``kinds.write`` turns content into ops.
-"""
+"""``Kind``, the declaration of a source or plugin block kind, and the registry (docs/kinds.md).
+A kind never produces ops; ``kinds.write`` turns content into ops."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -41,17 +31,14 @@ class LowerContext:
 class Kind:
     name: str
     layout: Layout = Layout()
-    schema: dict = field(default_factory=dict)        # field → {"type": "string"|"number"|"boolean"|"object"|"array", "enum"?: [...], "required"?: bool}
+    schema: dict = field(default_factory=dict)        # field → {"type", "enum"?, "required"?}
     lift: Callable[[LiftContext], dict | None] | None = None
     lower: Callable[[dict, dict, LowerContext], str | None] | None = None
     consult: Callable[[dict], str] = lambda c: ""
-    # Fields only ``lift`` writes (what it fetched or extracted): no client sends one.
     lifted: tuple[str, ...] = ()
 
     def validate(self, content: dict, *, partial: bool = False) -> str | None:
-        """Why ``content`` does not fit the schema, or None. Text fields are
-        strings (Markdown) on the way in; unknown fields are refused; a
-        ``partial`` write (fields not named are left alone) skips ``required``."""
+        """Why ``content`` does not fit the schema, or None. A ``partial`` write skips ``required``."""
         for k, v in content.items():
             if k in self.layout.text:
                 if not isinstance(v, str):
@@ -93,9 +80,7 @@ def kinds() -> list[Kind]:
 
 
 def plain(block: Block, store: Store | None = None, mode: str = "rejected") -> dict:
-    """A block's content as a codec sees it: each Text field as a string (raw
-    for a source field, inline Markdown otherwise) in the read mode ``mode``,
-    and under ``rejected`` each other field as ``derive.rejected_content`` has it."""
+    """A block's content as a codec sees it: each Text field as a string in read mode ``mode``."""
     content = rejected_content(store, block) if store is not None and mode == "rejected" else block.content
     return {k: field_text(block, k, mode, store) if k in block.layout.text and isinstance(v, Text) else v
             for k, v in content.items()}

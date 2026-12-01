@@ -1,9 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 
-// The hub's stream opens before the page bundle loads, so an event can arrive
-// before the page listens; the shim holds every message until the page posts
-// `ready`, in order, or the first projection is lost and the page stays blank.
+// The stream can deliver before the page listens; the shim holds messages until `ready`.
 describe('the hub shim', () => {
     it('holds what the stream delivers until the page is ready, then delivers it in order', async () => {
         const listeners = new Map<string, (ev: MessageEvent) => void>();

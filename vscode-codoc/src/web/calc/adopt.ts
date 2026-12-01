@@ -1,27 +1,15 @@
-/**
- * adopt.ts: a projection becomes ProseMirror nodes, per block.
- *
- * `blockNode` builds one block's node from its projected Text field. For a
- * heading or a prose block that is the live text with the projection's spans
- * as marks; for a source block (table, diagram, code) it is the raw `source`. Any other kind is a card (editor/card.ts) whose node carries the
- * projected fields and its layout; the card keeps its own
- * shadows. `adoptionPlan` says which blocks to replace, insert, remove or
- * reorder given the document's current blocks and the set of held blocks
- * (editor/outbox.ts). Pure: no editor, no DOM.
- */
+/** A projection as ProseMirror nodes, per block, and the plan for adopting it around held blocks. Pure. */
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
 
 import { SOURCE, isBuiltin, layoutOf, refsOf, textField, type ProjectedBlock, type Projection, type Span } from './projection';
 import { Shadow } from './shadow';
 
-/** The blocks the document shows: everything in the reading flow. Comment
- *  threads, and any kind whose layout says it is out of the flow, are not;
- *  the editor draws comments in the margin beside their anchor. */
+/** The blocks in the reading flow: not comments (drawn in the margin), nor a kind laid out of it. */
 export function flowBlocks(proj: Projection): ProjectedBlock[] {
     return proj.blocks.filter(b => b.kind !== 'comment' && b.layout?.flow !== false);
 }
 
-/** One block's node with its marks, and the shadow that matches it. */
+/** One block's node and its shadow. A non-builtin kind is a card (editor/card.ts), which keeps its own shadows. */
 export function blockNode(schema: Schema, b: ProjectedBlock): { node: PMNode; shadow: Shadow | null } {
     if (SOURCE.has(b.kind)) {
         const f = textField(b, 'source');
@@ -39,8 +27,7 @@ export function blockNode(schema: Schema, b: ProjectedBlock): { node: PMNode; sh
     return { node: type.create(attrs, inlineNodes(schema, f.text, f.spans)), shadow: Shadow.fromField(f.text, refsOf(f)) };
 }
 
-/** `text` as text nodes carrying the marks of `spans` (scalar offsets, end
- *  exclusive). A mark the schema does not know is left out. */
+/** `text` as text nodes with the marks of `spans`; a mark the schema lacks is left out. */
 export function inlineNodes(schema: Schema, text: string, spans: readonly Span[]): PMNode[] {
     const chars = Array.from(text);
     if (!chars.length) return [];
@@ -65,11 +52,8 @@ export interface AdoptionStep {
 }
 
 /**
- * What to do to bring the document's blocks in line with the projection,
- * leaving `held` blocks exactly as they are. Order is the projection's; a held
- * block keeps its content but takes its projected place, except a `placed` one
- * (the page moved it, and the projection predates that), whose place is the
- * page's and is not compared.
+ * Steps that bring the document in line with `proj`. A `held` block keeps its content but takes its
+ * projected place, unless it is also `placed` (the page moved it after this projection).
  */
 export function adoptionPlan(current: Array<{ bid: string; head: number }>, proj: Projection, held: ReadonlySet<string>,
                              placed: ReadonlySet<string> = new Set()): AdoptionStep[] {
@@ -82,12 +66,10 @@ export function adoptionPlan(current: Array<{ bid: string; head: number }>, proj
     }
     target.forEach((b, i) => {
         const c = have.get(b.id);
-        // A held block the page does not have is one the person removed:
-        // the projection predates the gesture and does not get to bring it back.
+        // Held but absent: the person removed it, and an older projection must not bring it back.
         if (!c) { if (!held.has(b.id)) steps.push({ kind: 'insert', bid: b.id, index: i }); }
         else if (!held.has(b.id) && c.head !== b.head) steps.push({ kind: 'replace', bid: b.id, index: i });
     });
-    // Order: any block whose relative position changed moves.
     const kept = current.filter(c => want.has(c.bid) && !placed.has(c.bid)).map(c => c.bid);
     const wantedOrder = target.map(b => b.id).filter(id => have.has(id) && !placed.has(id));
     kept.forEach((bid, i) => { if (wantedOrder[i] !== bid) steps.push({ kind: 'move', bid, index: wantedOrder.indexOf(bid) }); });

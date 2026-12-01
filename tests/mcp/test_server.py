@@ -16,8 +16,6 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def test_a_stopped_server_leaves_a_whole_session_log(tmp_path):
-    """Claude Code stops the server with signals. The session log it leaves
-    replays whole."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws); ws.close()
     before = set(L.list_sessions(cd))
@@ -43,8 +41,7 @@ server.main()
 
 
 def test_a_signal_during_an_apply_stops_the_server_after_the_batch(tmp_path):
-    """FastMCP runs a tool in a worker thread, so the stop signal can arrive
-    while it applies. The log ends with the whole batch."""
+    """FastMCP applies in a worker thread, so the stop signal can arrive mid-apply."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws); ws.close()
     before = set(L.list_sessions(cd))
@@ -82,9 +79,7 @@ server.main()
 
 
 def test_sigint_then_sigterm_stop_the_real_server_once(tmp_path):
-    """Claude Code sends SIGINT, then SIGTERM about 100 ms later. The second
-    signal must not run the stop again during interpreter shutdown, where it
-    aborted on stdin's buffer lock."""
+    """A second stop during interpreter shutdown aborted on stdin's buffer lock."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws); ws.close()
     before = set(L.list_sessions(cd))

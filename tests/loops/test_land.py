@@ -10,8 +10,7 @@ from tests.helpers import chunk, H, handoff, seed, seed_loop, T
 
 
 def test_a_machine_rewrite_never_deletes_an_open_plans_words(tmp_path):
-    """The model is shown the description without an open plan's words. Its
-    rewrite of that block is refused, so the proposal is not deleted on the trunk."""
+    """The model never saw an open plan's words, so its rewrite of their block is refused."""
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)                                       # "Retries once before giving up."
     pid = ws.open_plan(actor="agent:claude-code", kind="edit", target="p1")
@@ -73,8 +72,7 @@ def test_one_pass_proposes_a_feature_for_deletion_once(tmp_path):
 
 
 def test_an_amend_is_one_decision_on_both_paths(tmp_path):
-    """A small rewording and a large rewrite of a person's block in one amend:
-    the loop and an agent through MCP both make one plan for all of it."""
+    """A small rewording plus a large rewrite of a person's block: one plan, from the loop or through MCP."""
     from codoc.calculus.ids import START
     from codoc.daemon import client
     from codoc.mcp import tools

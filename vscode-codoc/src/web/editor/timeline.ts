@@ -1,15 +1,6 @@
-/**
- * timeline.ts: History, a band under the bar for going back through the last
- * changes, and a read-only reconstruction of the page at the moment it holds,
- * with that moment's change marked. It never touches the live editor: past
- * text put there would be recorded as the person's edit, reverting the tree.
- *
- * The band sits outside the page's scroll, and every part of it has a fixed
- * width, so nothing in it moves while the handle is dragged: the caption has
- * its own row, and the track runs between a fixed label and the Now button.
- * The track shows each change as a stop; one writer's changes a few minutes
- * apart are one run, and a new day is a taller tick named by its weekday.
- */
+// History: a band under the bar over the history window, and a read-only page as it read at
+// the chosen op. It never touches the live editor, which would record past text as an edit.
+// Every part of the band has a fixed width, so nothing moves under a dragged handle.
 import { SOURCE, textPaths, type Projection } from '../calc/projection';
 import { shapeAt, textAt, wordDiff, type HistoryWindow } from '../calc/window';
 import { who } from '../calc/claims';
@@ -25,14 +16,13 @@ const VERB: Record<string, string> = {
     'bind.attach': 'linked code', 'bind.detach': 'unlinked code', 'bind.refresh': 'saw the code change',
 };
 
-/** An op's clock as a date. */
 function dateOf(at: string): Date {
     const ms = Number(at.split(/[.:-]/)[0]);
     const d = new Date(ms > 1e12 ? ms : ms * 1000);
     return Number.isNaN(d.getTime()) ? new Date(at) : d;
 }
 
-/** An op's clock as a time of day, or a date when it is not today. */
+/** A time of day, with the date when it is not today. */
 function when(at: string): string {
     const d = dateOf(at);
     if (Number.isNaN(d.getTime())) return at.slice(0, 16);
@@ -41,10 +31,9 @@ function when(at: string): string {
         : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-/** Changes by one writer less than this apart read as one run on the track. */
 const RUN_GAP_MS = 2 * 60 * 1000;
 
-/** The window's ops as runs: `[first, last]` indices, one writer, no long pause. */
+/** The window's ops as `[first, last]` runs: one writer, no pause of `RUN_GAP_MS`. */
 export function runsOf(ops: ReadonlyArray<{ actor: string; at: string }>): Array<[number, number]> {
     const out: Array<[number, number]> = [];
     ops.forEach((o, i) => {
@@ -102,14 +91,13 @@ export class Timeline {
         this.past.hidden = true;
         page.before(this.bar);
         page.append(this.past);
-        // Dragging keeps the reader's place; letting go, or a key, brings the change into view.
         this.range.addEventListener('input', () => this.show(Number(this.range.value)));
         this.range.addEventListener('change', () => this.reveal());
         this.range.addEventListener('keydown', ev => {
             const n = this.window?.ops.length ?? 0, p = Number(this.range.value);
             if (ev.key === 'Escape') { ev.preventDefault(); this.go(n, true); }
             else if (ev.shiftKey && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
-                // A run at a time: to the start of this run, or of the one before; to the start of the next.
+                // A run at a time: back to this run's start (or the one before), on to the next's.
                 ev.preventDefault();
                 const i = this.runs.findIndex(([a, b]) => p >= a && p <= b);
                 const target = ev.key === 'ArrowLeft'
@@ -121,10 +109,8 @@ export class Timeline {
     }
 
     setWindow(w: HistoryWindow, proj: Projection): void {
-        // The handle holds a moment, not an index. The window is the newest
-        // 200 ops and slides with every publish, so the same index names a
-        // later op each time. At now, stay at now. Parked on a moment, find
-        // it again by its op id, and fall back to now when it has slid out.
+        // The window slides, so the handle holds an op id: stay at now, or find that op again
+        // (back to now once it slid out).
         const at = Number(this.range.value);
         const was = this.window;
         const pinned = was && at < was.ops.length ? was.ops[at].id : null;
@@ -142,18 +128,16 @@ export class Timeline {
 
     toggle(on: boolean): void {
         this.bar.hidden = !on;
-        if (!on) this.go(this.window?.ops.length ?? 0, false);       // History opens again at now
+        if (!on) this.go(this.window?.ops.length ?? 0, false);
     }
 
-    /** Move the handle to `p` and show that moment. */
     private go(p: number, reveal: boolean): void {
         this.range.value = String(p);
         this.show(p);
         if (reveal) this.reveal();
     }
 
-    /** The track: each run a segment, a gap between runs, a taller tick where a day begins.
-     *  The stretch past the handle, the changes the page is not showing, is darker. */
+    /** A segment per run (darker past the handle) and a taller tick where a day begins. */
     private drawStops(): void {
         const w = this.window;
         if (!w) return;
@@ -176,7 +160,6 @@ export class Timeline {
                 const tick = document.createElement('span');
                 tick.className = 'codoc-tl-day';
                 tick.style.left = pct(i);
-                // A weekday names the tick when it has room from the last one.
                 if (i / n - lastLabel > 0.08) { tick.textContent = d.toLocaleDateString([], { weekday: 'short' }); lastLabel = i / n; }
                 parts.push(tick);
             }
@@ -185,7 +168,7 @@ export class Timeline {
         this.stops.replaceChildren(...parts);
     }
 
-    /** The first block in view and where it sits, to keep it there as the page changes. */
+    /** The first block in view and where it sits, to keep it there. */
     private anchor(): { bid: string; top: number } | null {
         const box = this.page.getBoundingClientRect();
         for (const e of Array.from(this.page.querySelectorAll('[data-bid]')) as HTMLElement[]) {
@@ -202,10 +185,10 @@ export class Timeline {
         if (e) this.page.scrollTop += e.getBoundingClientRect().top - this.page.getBoundingClientRect().top - a.top;
     }
 
-    /** The moment's change, a third of the way down the page when it is out of view. */
+    /** Scroll the change a third of the way down the page when it is out of view. */
     private reveal(): void {
         if (this.past.hidden) return;
-        // The changed words; for a move, a kind or formatting, the first block the change names.
+        // The changed words; else (a move, a kind) the first block the op names.
         const op = this.window?.ops[Number(this.range.value)];
         const e = (this.past.querySelector('ins, del')?.closest('[data-bid]')
             ?? Object.keys(op?.blocks ?? {}).map(b => this.past.querySelector(`[data-bid="${b}"]`)).find(Boolean)) as HTMLElement | null | undefined;
@@ -239,29 +222,24 @@ export class Timeline {
         this.ago.textContent = `${when(e.at)} · ${n - p} change${n - p === 1 ? '' : 's'} ago`;
         this.range.setAttribute('aria-valuetext', `${this.what.textContent}, ${this.ago.textContent}`);
         this.past.replaceChildren();
-        // Every block the page had then: the live ones, plus any the window
-        // names that have since been deleted or merged away, in that order.
+        // The live blocks, plus any the window names that have since gone.
         const live = new Map(proj.blocks.filter(b => b.kind !== 'comment').map(b => [b.id, b]));
         const gone = new Set<string>();
         for (const entry of w.ops) for (const bid of Object.keys(entry.blocks)) if (!live.has(bid)) gone.add(bid);
         const shape = shapeAt(w, p);
         const rankOf = (id: string) => shape.rank.get(id) ?? live.get(id)?.rank ?? id;
-        // Ranks are base-62 in ASCII order, so they compare by code point.
-        // `localeCompare` would put 'a' before 'V' and misorder the page.
+        // Ranks compare by code point; `localeCompare` would put 'a' before 'V'.
         const order = [...live.keys(), ...gone].sort((a, b2) => (rankOf(a) < rankOf(b2) ? -1 : rankOf(a) > rankOf(b2) ? 1 : 0));
         let num = 0;
         for (const bid of order) {
-            if (shape.dead.has(bid)) continue;              // not on the page then
+            if (shape.dead.has(bid)) continue;
             const was = shape.shape.get(bid);
             const b = live.get(bid) ?? { id: bid, kind: was?.kind ?? 'paragraph', level: was?.level ?? 0,
                                          rank: '', head: 0, fields: {} };
-            const path = textPaths(b)[0] ?? 'text';           // one field per block: its first Text field
+            const path = textPaths(b)[0] ?? 'text';
             const f = b.fields[path] as { text?: string } | undefined;
             const now = textAt(w, bid, path, p, f?.text ?? '');
             if (now === null) continue;
-            // Each block as the page draws its kind, so a past moment reads like
-            // the document it was: headings, list items with their bullet or
-            // number, and tables, diagrams and code in the code face.
             const kind = was?.kind ?? b.kind;
             const level = was?.level ?? b.level;
             const el = document.createElement(kind === 'heading' ? 'div' : 'p');

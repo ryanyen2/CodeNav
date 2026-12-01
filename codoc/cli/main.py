@@ -31,16 +31,12 @@ app = typer.Typer(add_completion=False, no_args_is_help=True, help=__doc__)
 
 
 def _absolute(root: str) -> str:
-    """``root`` as an absolute path. Every command passes the root on, to a
-    child started in it among others, so a relative one would be resolved
-    twice."""
+    """Absolute: the root is passed on, to children started in it too, so a relative one would resolve twice."""
     return os.path.abspath(root)
 
 
 def _find_root(root: str | None) -> str:
-    """``--root`` as given, made absolute. Without one, the current directory
-    or its nearest ancestor that holds ``.codoc``, found as the hooks and the
-    MCP server find it; the current directory when none does."""
+    """``--root`` made absolute, else the nearest directory up holding ``.codoc``, else the current one."""
     if root is not None:
         return _absolute(root)
     cd = find_codoc_dir(".")
@@ -57,9 +53,7 @@ def _codoc(root: str) -> Path:
 
 def _require(root: str) -> Path:
     cd = _codoc(root)
-    # The directory is what `init` makes unconditionally. `log/` is not: it
-    # appears with the first op, and a repository with no indexable file is
-    # bootstrapped without writing one.
+    # Not `log/`: it appears with the first op, and a repository with nothing to index has none.
     if not cd.is_dir():
         typer.echo(f"No codoc workspace at {cd.resolve()}. Without --root, codoc looks in the current directory "
                    "and every directory above it. Run `codoc init` in the repository root first.", err=True)
@@ -69,8 +63,7 @@ def _require(root: str) -> Path:
 
 @contextmanager
 def _applier(cd: Path, refusal: str):
-    """``client.applying`` for a command that must apply itself. A daemon
-    alive under the lock (``DaemonRunning``) prints ``refusal`` and exits."""
+    """``client.applying`` for a command that must apply itself; a live daemon prints ``refusal`` and exits."""
     from codoc.daemon import client
     try:
         with client.applying(cd) as ws:
@@ -83,8 +76,7 @@ def _applier(cd: Path, refusal: str):
 
 
 def _default_branch(root: str) -> str:
-    """The branch the hub's pull requests target: the one origin's HEAD names,
-    else the branch checked out, else ``main``."""
+    """The branch the hub's pull requests target: origin's HEAD, else the one checked out, else ``main``."""
     import subprocess
     from codoc.index.git import head
     try:
@@ -96,8 +88,7 @@ def _default_branch(root: str) -> str:
 
 
 def _version(show: bool) -> None:
-    # An option callback, so it runs while the options are parsed, before a
-    # group with no command says "Missing command".
+    # An option callback runs before a group with no command says "Missing command".
     if show:
         from importlib.metadata import PackageNotFoundError, version as v
         try:
@@ -219,11 +210,10 @@ def status(root: str = ROOT):
                f"{st['edited']} edited  ·  {st['plans']} plan(s)")
     for q in st["queued_list"]:
         typer.echo(f"  queued  {q['feature_id']}  {q['title']}")
-    for q in st["reported_list"]:          # cited this turn; settles when the turn ends
+    for q in st["reported_list"]:
         typer.echo(f"  reported  {q['feature_id']}  {q['title']}")
     for e in st["edited_list"]:
         typer.echo(f"  edited  {e['feature_id']}  {e['title']}")
-    # The id is what `codoc accept` and `codoc reject` take.
     for p in offered_plans(client.read(cd).store):
         typer.echo(f"  plan    {p.id}  {p.actor}  {(p.note or p.kind).splitlines()[0]}")
     if st["dead_cites"]:
@@ -239,9 +229,7 @@ def sync(root: str = ROOT):
     from codoc.daemon.pidfile import daemon_running
     from codoc.workspace.layout import APPLIER_LOCK, locked
     cd = _require(root)
-    # The pass applies across a model call, so it holds the lock every
-    # daemonless applier takes (`client.applying`): an MCP server waits, then
-    # rebuilds from what this pass wrote. The store is built inside it.
+    # Held across the model call and built inside: a daemonless MCP server waits, then rebuilds from this pass.
     with locked(cd / APPLIER_LOCK):
         if daemon_running(cd):
             typer.echo("A daemon is watching; it syncs continuously.")
@@ -330,8 +318,8 @@ def done(feature: str, root: str = ROOT, summary: str = typer.Option("", "--summ
     """Mark a handed-off feature realized by hand (when the build moved no bound
     symbol, so the daemon saw no evidence)."""
     from codoc.calculus import ops as K
-    from codoc.index.git import head_sha
     from codoc.daemon import client
+    from codoc.index.git import head_sha
     cd = _require(root)
     ws = client.read(cd)
     fid = _resolve_feature(ws.store, feature)
@@ -410,12 +398,11 @@ def lang(tag: str = typer.Argument("", help="BCP-47 tag to set; omit to show."),
 def translate(root: str = ROOT, to: str = typer.Option("", "--to"), dry_run: bool = typer.Option(False, "--dry-run"),
               limit: int = typer.Option(0, "--limit")):
     """Rewrite the tree's prose into the authoring language, block by block; human-written nodes become plans."""
-    from codoc.doclang import resolve
     from codoc.daemon.publish import publish
+    from codoc.doclang import resolve
     from codoc.loops.translate import translate_tree
     cd = _require(root)
-    # Under the applier lock for the whole run, so a daemonless writer (the MCP
-    # server) waits instead of applying into a store this run does not see.
+    # Locked for the whole run, so a daemonless writer waits instead of applying into a store this run misses.
     with _applier(cd, "Stop the daemon before translating (it is the applier).") as ws:
         res = translate_tree(ws, language=resolve(to) if to else None, dry_run=dry_run, limit=limit,
                              printer=typer.echo)
@@ -438,8 +425,7 @@ def rebuild(root: str = ROOT):
         typer.echo(f"✓ {len(ws.store.headings())} features from {len(ws.store.ops)} ops")
         for p in ws.problems:
             typer.echo(f"  ⚠ {p.path}:{p.line}: {p.reason}")
-        # A signal, not a gate: a recorded answer stands whatever the table says
-        # today, so a count here means a log carries work this table would refuse.
+        # A signal, not a gate: a recorded answer stands whatever the table says today.
         for actor, n in sorted(refused_ops(ws.store, ws.roles).items()):
             typer.echo(f"  ⚠ {n} applied op(s) by {actor} the roles table would refuse today")
 
@@ -453,9 +439,9 @@ def validate_logs_cmd(paths: list[str] = typer.Argument(None, help="Log files to
     forged success in a stranger's log lands on every clone that rebuilds. Run
     this before merging one.
     """
+    from codoc.workspace import Roles, Workspace
     from codoc.workspace import log as L
     from codoc.workspace.validate import Finding, base_records, changed_logs, validate_logs
-    from codoc.workspace import Roles, Workspace
     cd = _require(root)
     try:
         files = [Path(p) for p in paths] if paths else changed_logs(root, base)
@@ -481,8 +467,7 @@ def snapshot(root: str = ROOT):
     """Fold the logs into one snapshot file and archive the rest."""
     from codoc.workspace.snapshot import TurnOpen, write_snapshot
     cd = _require(root)
-    # Under the lock every other daemonless writer takes: a fold moves files,
-    # and a second process applying mid-fold would write into a log being rearranged.
+    # A fold moves files: a second process applying mid-fold would write into a log being rearranged.
     with _applier(cd, "Stop the daemon before snapshotting.") as ws:
         try:
             path = write_snapshot(cd, ws.store, ws.clock)
@@ -561,8 +546,6 @@ def serve(root: str = ROOT,
                 from codoc.serve.tunnel import launch_tunnel
                 tun = launch_tunnel(port, config=os.environ.get("CODOC_TUNNEL_CONFIG"))
             if gh and prs:
-                # With GitHub configured the server decides what is built: each
-                # hand-off becomes a PR from a sandboxed agent on a worktree.
                 from codoc.serve.worker import Worker
                 base = os.environ.get("CODOC_SERVE_BASE") or _default_branch(root)
                 typer.echo(f"Each hand-off: an agent builds it, its branch is pushed and a PR opened against {base} "

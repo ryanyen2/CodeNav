@@ -1,33 +1,24 @@
-/**
- * ruler.ts: the overview ruler, a thin strip on the page's right edge with a
- * tick wherever a block holds something to look at: the viewer's own words
- * not yet built, a teammate's, a plan waiting for a verdict, what the code
- * changed, an open comment. A click scrolls to the block. It reads the same
- * claims the paints do, so it shows nothing the page does not.
- *
- * Positions are measured from the page, so the ruler is laid out after an
- * adoption, on resize, and a moment after the person stops typing; never on
- * every keystroke.
- */
+// The overview ruler (a tick per block holding something to look at, from the same claims
+// the paints read) and the ladder (heading marks on the left edge while the outline is hidden).
+// Both measure the page, so they lay out after a pause, never per keystroke.
 import { attr } from '../calc/ids';
 import type { Projection } from '../calc/projection';
 
-export type Tick = 'you' | 'them' | 'plan' | 'code' | 'note';
+type Tick = 'you' | 'them' | 'plan' | 'code' | 'note';
 
-/** Ticks drawn over others where two kinds share a place: what asks for a decision first. */
+/** Which tick wins where kinds share a place: what asks for a decision first. */
 const ORDER: Tick[] = ['plan', 'you', 'note', 'them', 'code'];
 
 const LABEL: Record<Tick, string> = {
     you: 'your edits', them: 'a teammate’s edits', plan: 'a proposal', code: 'changed by the code', note: 'a comment',
 };
 
-/** Each block's ticks, from the projection's claims and the open threads' anchors. */
 export function ticksOf(proj: Projection, viewer: string, notes: Iterable<string>): Map<string, Set<Tick>> {
     const out = new Map<string, Set<Tick>>();
     const add = (bid: string, t: Tick) => { const s = out.get(bid); if (s) s.add(t); else out.set(bid, new Set([t])); };
     for (const cs of Object.values(proj.claims)) {
         for (const c of cs) {
-            if (!c.path) continue;                                  // a removed block: not on the page
+            if (!c.path) continue;   // a removed block
             add(c.bid, c.channel === 'plan' ? 'plan' : c.channel === 'code' ? 'code' : c.actor === viewer ? 'you' : 'them');
         }
     }
@@ -53,7 +44,6 @@ export class Ruler {
         this.later(0);
     }
 
-    /** Lay out after `ms`, once: typing moves blocks, and the ruler can wait for a pause. */
     later(ms = 400): void {
         if (this.timer !== undefined) window.clearTimeout(this.timer);
         this.timer = window.setTimeout(() => { this.timer = undefined; this.layout(); }, ms);
@@ -64,8 +54,7 @@ export class Ruler {
         const h = this.el.clientHeight;
         if (!total || !h) return;
         const top0 = this.page.getBoundingClientRect().top - this.page.scrollTop;
-        // One tick per kind per pixel row band, so a feature with forty marked
-        // list items is one mark, not a smear.
+        // One tick per kind per 4px band, so forty marked items are one mark, not a smear.
         const seen = new Set<string>();
         const marks: HTMLElement[] = [];
         for (const [bid, kinds] of this.ticks) {
@@ -88,21 +77,14 @@ export class Ruler {
     }
 }
 
-/** A heading as the ladder needs it. */
-export interface Rung { fid: string; title: string; depth: number }
+interface Rung { fid: string; title: string; depth: number }
 
-/**
- * The ladder: while the outline is hidden, a mark on the page's left edge at
- * each top heading (and each second-level one when there are few), placed at
- * its height in the document. Pointing shows its title; a click goes there.
- * The section being read is darker. Laid out like the ruler.
- */
+/** A rung per top heading (and second-level ones when there are 40 or fewer). */
 export class Ladder {
     readonly el: HTMLElement;
     private rungs: Rung[] = [];
     private timer: number | undefined;
-    /** The rung marked as being read, kept across a layout; and the heading
-     *  it was found from, to find it again when the headings change. */
+    /** The rung being read, and what it was found from, to find it again when headings change. */
     private here: string | null = null;
     private asked: { fid: string | null; parents: (fid: string) => string | null } | null = null;
 
@@ -127,7 +109,7 @@ export class Ladder {
         this.timer = window.setTimeout(() => { this.timer = undefined; this.layout(); }, ms);
     }
 
-    /** Darken the rung of the section being read: the nearest rung at or above `fid`. */
+    /** Mark the nearest rung at or above `fid` as being read. */
     mark(fid: string | null, parents: (fid: string) => string | null): void {
         this.asked = { fid, parents };
         const on = new Set(this.rungs.map(r => r.fid));
@@ -147,7 +129,7 @@ export class Ladder {
         for (const r of this.rungs) {
             const dom = this.page.querySelector(`[data-bid=${attr(r.fid)}]`) as HTMLElement | null;
             if (!dom) continue;
-            // Rungs never touch: one placed too close to the last moves down.
+            // Rungs never touch: one too close to the last moves down.
             const y = Math.max(Math.round(((dom.getBoundingClientRect().top - top0) / total) * h), floor + 5);
             floor = y;
             const m = document.createElement('button');

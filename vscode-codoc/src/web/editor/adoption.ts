@@ -1,29 +1,5 @@
-/**
- * adoption.ts: bringing the page in line with a projection (docs/concurrency.md,
- * "The editor's side").
- *
- * The projection is the truth for every block the person is not holding
- * (outbox.ts says which those are). A held block keeps its node and its
- * shadow. It keeps its place too when the page put it there and the
- * projection does not show that yet: a block the page added, or one a move of
- * the page's moved (`Outbox.placed`); it goes after the nearest block before
- * it on the page that stays. Any other held block stands where the projection
- * says. Every other block whose `head` moved is rebuilt from the projection,
- * and blocks the projection added, dropped or re-ranked are inserted, removed
- * or moved.
- *
- * When only words changed, the changed blocks are replaced in place. When a
- * block arrived, left or moved, the whole document is rebuilt in the
- * projection's order and the transaction is tagged `REPLACED`. Either way each
- * end of the selection is put back after the character it sat after, found by
- * identity.
- *
- * A block whose op the daemon refused is re-read once nothing of it is in
- * flight (`Outbox.reloadable`). A projection of a different `store` comes from
- * a daemon that rebuilt its store: every block without an op in flight is
- * re-read, because positions and frontiers of the old store say nothing about
- * the new one.
- */
+// Bringing the page in line with a projection (docs/editor.md, section 6). Held blocks keep
+// their node; placed ones keep the page's place; the rest follow the projection.
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { TextSelection, type Transaction } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
@@ -43,16 +19,9 @@ type End = { bid: string; off: number; ref: CharRef | undefined };
 export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: Outbox, paints: Paints, shown: Shown): Adopt {
     const schema = view.state.schema;
 
-    /**
-     * Mark the blocks whose paints this projection can have changed. A block's
-     * paints come from its own projected fields and from its feature's phase,
-     * editors and claims, so most projections touch few. A reorder touches
-     * every block.
-     *
-     * The plans list is not compared. That rests on the applier touching every
-     * block a plan's ops landed in when the plan gets a verdict, which moves
-     * those blocks' `head`s and puts them in `changed`.
-     */
+    /** Mark the blocks whose paints this projection can have changed: their fields, or their
+     *  feature's phase, editors or claims. Plans are not compared: a verdict moves the `head`
+     *  of every block a plan touched, so those are in `changed`. */
     function markPaints(prev: Projection, next: Projection, changed: Set<string>, reordered: boolean): void {
         if (reordered || paints.allMarked) {
             paints.mark();
@@ -69,7 +38,7 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
         if (features.size) for (const [bid, fid] of paints.featureOf) if (fid && features.has(fid)) paints.mark(bid);
     }
 
-    /** A selection end as identity: its block, its offset there, and the character before it. */
+    /** A selection end as identity: its block, offset, and the character before it. */
     function endAt(pos: number): End | null {
         const $p = view.state.doc.resolve(pos);
         if ($p.depth < 1) return null;
@@ -78,9 +47,8 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
         return { bid, off, ref: off > 0 ? shadows.get(bid)?.refs[off - 1] : undefined };
     }
 
-    /** Where an end is in `doc`: after the same character, at the start when it
-     *  was at the start, or null. With `loose`, at its old offset when the
-     *  character is gone. */
+    /** Where an end is in `doc`: after the same character, or null when it is gone
+     *  (with `loose`, its old offset). */
     function posOf(doc: PMNode, e: End | null, loose: boolean): number | null {
         if (!e) return null;
         let k = e.off;
@@ -94,8 +62,7 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
         return pos;
     }
 
-    /** Put the selection back. A range comes back when both its ends still
-     *  exist; otherwise the caret goes where the head was. */
+    /** A range comes back when both ends exist; otherwise the caret goes where the head was. */
     function restoreSelection(tr: Transaction, anchor: End | null, head: End | null): Transaction {
         const a = posOf(tr.doc, anchor, false), h = posOf(tr.doc, head, false);
         if (a !== null && h !== null) return tr.setSelection(TextSelection.create(tr.doc, a, h));
@@ -104,16 +71,13 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
     }
 
     return function adopt(next) {
-        // The host reads the daemon's files asynchronously and a watcher can
-        // fire twice for one write, so a projection can arrive after a newer
-        // one. Within one store `head` only grows; a rebuilt store starts over.
+        // A projection can arrive after a newer one (async reads, a watcher firing twice).
         const rebuilt = next.store !== shown.projection.store;
         if (!rebuilt && next.head < shown.projection.head) return;
         outbox.flush();
         if (rebuilt) outbox.rebuilt();
         outbox.covered(next.frontier);
-        // Re-read every block after a rebuild, and a refused block once it is free.
-        // A block with an op in flight stays held either way.
+        // Re-read every unheld block after a rebuild, and a refused block once it is free.
         const held = outbox.held(next.frontier);
         const placed = outbox.placed(held);
         const force = rebuilt ? new Set<string>() : outbox.reloadable(next.frontier);
@@ -131,10 +95,7 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
         const anchor = endAt(view.state.selection.anchor), head = endAt(view.state.selection.head);
         const changed = new Set<string>();
 
-        // Only words changed: the structure is already right, so replace each
-        // changed block where it stands. This is the common adoption (another
-        // actor's settle, an ack that carries a keystroke) and it keeps the
-        // decoration set, which a whole-document replace would rebuild.
+        // Only words changed (the common case): replace in place, keeping the decoration set.
         if (plan.every(st => st.kind === 'replace')) {
             let tr = view.state.tr;
             for (const st of plan) {
@@ -154,15 +115,13 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
             return;
         }
 
-        // Rebuild the document in the projection's order, keeping held blocks' nodes.
         const currentNodes = new Map<string, PMNode>();
         view.state.doc.forEach(n => currentNodes.set(n.attrs.bid as string, n));
         const order: string[] = [];
         const nodeFor = new Map<string, PMNode>();
         for (const b of flowBlocks(next)) {
             const cur = currentNodes.get(b.id);
-            // Held and absent: the person removed it and the projection predates that.
-            // Placed: it keeps the page's place, below.
+            // Held and absent: the person removed it. Placed: it keeps the page's place, below.
             if ((held.has(b.id) && !cur) || placed.has(b.id)) continue;
             order.push(b.id);
             if (cur?.attrs.head !== b.head || force.has(b.id)) changed.add(b.id);
@@ -171,10 +130,7 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
             if (shadow) shadows.set(b.id, shadow);
             nodeFor.set(b.id, node);
         }
-        // A held block the projection does not know, and one the page moved,
-        // keep the place the page gave them: after the nearest block before
-        // them on the page that stays, which is what the op that put them
-        // there names.
+        // Other held blocks go after the nearest kept block before them, as their op names.
         const page = [...currentNodes.keys()];
         page.forEach((bid, i) => {
             if (nodeFor.has(bid) || !held.has(bid)) return;
@@ -192,10 +148,7 @@ export function adopter(view: EditorView, shadows: Map<string, Shadow>, outbox: 
     };
 }
 
-/** Equality for the projection slices the paints read: a feature's editors
- *  (strings) or claims (flat records). Every projection is a fresh parse, so
- *  identity holds only for the projection in hand adopted again; this
- *  compares field by field and stops at the first difference. */
+/** Field-wise equality for a feature's editors or claims (each projection is a fresh parse). */
 function sameList(a: readonly unknown[] | undefined, b: readonly unknown[] | undefined): boolean {
     if (a === b) return true;
     if (!a?.length || !b?.length) return !a?.length && !b?.length;

@@ -1,17 +1,8 @@
-/**
- * symbol.ts: where in a file the symbol a citation names is.
- *
- * No `vscode` import, so vitest can load it.
- */
+/** Where in a file the symbol a citation names is. No `vscode` import, so vitest can load it. */
 
 /**
- * The offset in `text` of the symbol that `symbol` (`file::symbol_path`) names:
- * its definition when a Python or JavaScript keyword introduces it, otherwise its
- * first occurrence. -1 when it does not occur, or when `symbol` names a whole file.
- *
- * The name is matched whole: the characters on either side must not be able to
- * continue an identifier. `\b` cannot say that for a name that starts or ends
- * with a non-word character, such as the private member `#run` or `$el`.
+ * Offset of `symbol` (`file::symbol_path`) in `text`: its definition, else its first occurrence;
+ * -1 when absent or a whole file. Lookarounds, not `\b`, so `#run` and `$el` match whole.
  */
 export function symbolOffset(text: string, symbol: string): number {
     const at = symbol.indexOf('::');
@@ -27,13 +18,8 @@ const indentOf = (line: string) => line.length - line.trimStart().length;
 const TOP_DEF = /^(?:@|def |async def |class |function |async function |export |const \w+ = (?:async )?\()/;
 
 /**
- * The lines (0-based, inclusive) the symbol `symbol` names spans in `text`, for
- * a preview: from its decorators to the last line indented under it, plus a
- * closing bracket at its own indent. A file's `__module__` is its top, up to the
- * first top-level definition. Null when the symbol is not found.
- *
- * Indentation decides the end, which is exact for Python and for code
- * formatted the usual way; the start is `symbolOffset`'s.
+ * Lines (0-based, inclusive) `symbol` spans: its decorators to the last line indented under it,
+ * plus a closing bracket at its indent. `__module__` is the file's top. Null when not found.
  */
 export function symbolRange(text: string, symbol: string): { from: number; to: number } | null {
     const lines = text.split('\n');

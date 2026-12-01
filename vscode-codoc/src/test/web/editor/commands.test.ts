@@ -95,8 +95,7 @@ describe('structural commands', () => {
                                                         block('b', 'heading', 'B', 2), block('c', 'heading', 'C')]));
         const state = EditorState.create({ schema, doc });
         const g = deleteFeature(state, env(shadows), 'a')!;
-        // No bind.detach here: block.delete detaches and records, so an undo
-        // re-attaches; sending our own would conflict as not_bound.
+        // No bind.detach: block.delete detaches itself; our own would conflict as not_bound.
         expect(g.ops.map(o => o.kind)).toEqual(['block.delete', 'block.set']);
         expect(ids(g.tr.doc)).toEqual(['heading:b', 'heading:c']);
         expect(g.tr.doc.child(0).attrs.level).toBe(1);

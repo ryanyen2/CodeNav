@@ -752,11 +752,9 @@ feature again, and the words a person wrote in it that no hand-off covers are `u
 
 ### Cache keys
 
-The store advances three counters, each to the position after the op that moved it:
+The store advances two counters, each to the position after the op that moved it:
 
 - `block_head[b]` on any applied op that touched block `b`;
-- `structural_head` on `block.add`, `split`, `merge`, `move`, `delete`, `restore`, and a
-  `block.set` of `kind` or `level`;
 - `plans_head` on an applied `plan.open`, `plan.accept`, `plan.reject` or `plan.reopen`.
 
 A projection entry may be cached on `block_head[b]`, and an export spec on
@@ -776,8 +774,8 @@ A projection entry may be cached on `block_head[b]`, and an export spec on
   last words on the page, in another feature;
 - whether `f` is realizing.
 
-`structural_head` is not in it: where a feature sits is layout, so a move, a Tab or a split
-elsewhere re-derives only the features whose body, removed blocks or group status it
+Where a feature sits is not in it: that is layout, so a move, a Tab or a split elsewhere
+re-derives only the features whose body, removed blocks or group status it
 changed. A publish from a cold cache and one from a warm cache write the same bytes.
 `history_window` is recomputed on every publish, since undo reads it right after an edit.
 

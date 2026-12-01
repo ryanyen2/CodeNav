@@ -1,7 +1,2 @@
-"""Talking to a model.
-
-- ``provider``:  which LLM, configured from the environment, and ``complete()``.
-- ``prompt``:    loading and filling the templates in ``codoc/prompts``, and
-                 parsing the JSON that comes back.
-- ``passes``:    one function per prompt.
-"""
+"""Talking to a model: ``provider`` (config and ``complete``), ``prompt`` (templates
+and parsing), ``passes`` (one function per prompt)."""

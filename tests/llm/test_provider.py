@@ -15,8 +15,7 @@ def test_a_call_keeps_the_cost_it_reports_and_adds_nothing_when_it_reports_none(
 
 
 def test_a_claude_call_loads_none_of_the_users_own_setup(monkeypatch):
-    """The user's CLAUDE.md, plugin hooks, MCP servers and skills stay out of
-    every call: they were most of each call's input."""
+    """The user's CLAUDE.md, plugin hooks, MCP servers and skills were most of each call's input."""
     import json
     import shutil
     import subprocess
@@ -36,9 +35,7 @@ def test_a_claude_call_loads_none_of_the_users_own_setup(monkeypatch):
 
 
 def test_every_pass_defaults_to_the_small_model_and_a_foreign_pin_is_ignored(monkeypatch):
-    """A repository .env written for OpenAI pins CODOC_MODEL to a GPT model;
-    on the claude provider that pin is ignored, so every pass stays on the
-    default small model. CODOC_MODEL_FAST moves only the high-volume passes."""
+    """A GPT ``CODOC_MODEL`` is ignored on ``claude``; ``CODOC_MODEL_FAST`` moves only the high-volume passes."""
     monkeypatch.setenv("CODOC_PROVIDER", "claude")
     monkeypatch.setenv("CODOC_MODEL", "gpt-5.6-luna")
     monkeypatch.delenv("CODOC_MODEL_FAST", raising=False)

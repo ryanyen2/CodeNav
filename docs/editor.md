@@ -203,7 +203,7 @@ path. The card has a fixed size and is placed once, under the chip or over it wh
 has no room below, so nothing under the pointer moves while code arrives or a tab is chosen.
 The block's cited words are lit while it is open, a decoration and never a class on the page's
 own DOM, which ProseMirror would undo. A click on a cited line opens that symbol; anywhere
-else in the code, the file. Code opens as a tab in one editor group beside the tree, the group
+else in the code, the first cited symbol (the file when nothing in it is cited). Code opens as a tab in one editor group beside the tree, the group
 it opened in last (`provider.ts`, `codeGroup`). The cited words themselves open no card: they
 carry a faint dotted underline, and ⌘-click opens their code. On the hub, which reads no
 code, the card says the code shows in VS Code.

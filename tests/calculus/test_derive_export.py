@@ -150,10 +150,7 @@ def test_focus_from_human_bold_only():
 
 
 def test_a_person_who_only_deleted_words_has_something_to_hand_off(tmp_path):
-    """`ink` holds only what a person wrote, but a person's kill outside both
-    watermarks also makes the phase `edited`. A delete-only edit therefore
-    shows in the phase, and so in the status bar and the hand-off, as it does
-    in the directive's `removed:` line."""
+    """A person's unsent kill makes the phase `edited`, though `ink` holds only words."""
     m, s = Mint(), Store()
     loop = Mint("l", "loop")
     heading(loop, s, "h1", "Client")
@@ -237,11 +234,8 @@ def _suggester_types_then_takes_back(ws, cd, text, back):
 
 
 def test_a_suggester_taking_back_their_own_proposed_words_removes_nothing(tmp_path):
-    """Deleting a word your own open plan put there is the plan getting
-    smaller (docs/concurrency.md section 9), not a person's removal: the
-    owner's feature has no editor and is not `edited`, which would hold it
-    from the loop, turn machine writes into plans and keep ⌘S from handing it
-    off."""
+    """Deleting a word your own open plan put there is the plan getting smaller, not a
+    removal: the feature has no editor and is not `edited`."""
     from codoc.calculus.derive import editors, removals
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
@@ -354,10 +348,7 @@ def test_verdicts_are_in_the_features_history(tmp_path):
 
 
 def test_a_fold_changes_neither_who_owns_a_comment_nor_what_lower_compares_against(tmp_path):
-    """Both are read from the blocks, not from the ops a snapshot archives: a
-    suggester still owns the comment they added (the fold's `block.add` is the
-    importer's), and a person's set since the last realization still shows its
-    old value."""
+    """Both are read from the blocks, not from the ops a snapshot archives."""
     import codoc.kinds  # noqa: F401  (registers the comment and url layouts)
     from codoc.calculus.derive import realized_content
     from codoc.calculus.ops import Op
@@ -542,12 +533,8 @@ def test_accepting_a_build_plan_hands_off_its_features_but_not_a_group_it_adds()
 
 
 def test_a_typo_fixed_before_a_hand_off_asks_for_nothing_after_it_and_after_a_fold(tmp_path):
-    """Typing a character and deleting it before any hand-off takes it back,
-    even once a later hand-off covers both the typing and the deleting: a
-    browser that types a non-breaking space and swaps it for a plain one, or a
-    person fixing a typo, must not reach the agent as `removed:` lines or the
-    page as removals. Words handed off and then deleted still are a removal.
-    The hand-off clocks that decide it survive a fold."""
+    """Typing and deleting before a hand-off takes it back, even once a later hand-off
+    covers both; words handed off and then deleted are a removal. Survives a fold."""
     from codoc.calculus.derive import removals
     from tests.helpers import fold
     cd = tmp_path / ".codoc"

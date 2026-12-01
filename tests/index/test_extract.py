@@ -14,8 +14,7 @@ from codoc.index.extract import (
 
 @dataclass
 class FakeRow:
-    """Minimal ChunkRow stand-in for graph tests (no LanceDB needed)."""
-
+    """A ChunkRow stand-in."""
     file: str
     symbol: str
     source: str = ""
@@ -26,10 +25,6 @@ class FakeRow:
     start_byte: int = 0
     end_byte: int = 0
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def test_file_to_module():
     assert _file_to_module("requests/models.py") == "requests.models"
@@ -69,7 +64,6 @@ def test_resolve_module_prefix_match():
         FakeRow("other.py", "other.py::Response", "class Response: ..."),
     ]
     by_leaf, ftm = _build_indices(rows)
-    # qualified_name "requests.models.Response" should resolve to requests/models.py
     result = _resolve("requests.models.Response", "main.py", by_leaf, ftm)
     assert result is not None and result.file == "requests/models.py"
 
@@ -85,7 +79,6 @@ def test_resolve_external_returns_none():
     rows = [FakeRow("a.py", "a.py::foo", "def foo(): ...")]
     by_leaf, ftm = _build_indices(rows)
     result = _resolve("os.path.join", "a.py", by_leaf, ftm)
-    # "join" is not in any row
     assert result is None
 
 
@@ -95,10 +88,6 @@ def test_resolve_rejects_short_leaf():
     result = _resolve("x", "a.py", by_leaf, ftm)
     assert result is None  # len("x") <= 1 → skip
 
-
-# ---------------------------------------------------------------------------
-# Contain edges
-# ---------------------------------------------------------------------------
 
 def test_contain_edges_nested():
     rows = [
@@ -129,10 +118,6 @@ def test_contain_edges_deep_nesting():
     assert len(edges) == 1
     assert edges[0]["dst_symbol"] == "a.py::Outer.Inner"
 
-
-# ---------------------------------------------------------------------------
-# Full extract_edges
-# ---------------------------------------------------------------------------
 
 def test_extract_call_edge():
     foo_src = "def foo():\n    bar()\n"
@@ -184,8 +169,7 @@ def test_no_self_loops():
 
 
 def test_an_html_element_in_jsx_is_not_a_call_to_a_project_symbol():
-    """`<main>` is an HTML element, not a reference: it must not resolve by
-    leaf name to `cli.py::main`. A component tag still does."""
+    """`<main>` must not resolve by leaf name to `cli.py::main`; a component tag still does."""
     from codoc.index.lang import get_adapter
     app = ("export function App() {\n"
            "  return <main><form><Panel /><input /></form></main>;\n}\n\n"

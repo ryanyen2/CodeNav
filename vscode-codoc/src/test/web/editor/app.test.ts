@@ -5,16 +5,14 @@ import type { Submission, TextField } from '../../../web/calc/projection';
 import type { HistoryWindow } from '../../../web/calc/window';
 import { block, proj } from './harness';
 
-// app.ts runs when it is imported and keeps its state in the module, so the
-// page is loaded once and the tests below drive the same page in order.
+// app.ts runs on import and keeps module state, so the tests below drive one page in order.
 describe('the page', () => {
     const posted: Array<Record<string, unknown>> = [];
     const post = (data: unknown, origin = window.location.origin) => window.dispatchEvent(new window.MessageEvent('message', { data, origin } as MessageEventInit));
     const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
     const statusLine = () => document.querySelector('.codoc-status')?.textContent ?? '';
 
-    // The batches this page sent before a reload, as the webview's state kept them.
-    // ⌘Z offers only these and the ones it sends from now on.
+    // The batches this page sent before a reload, as the webview state kept them.
     let saved: unknown = { sent: ['b-page', 'b-old', 'b-verdict', 'e-old', 'e-mine', 'k-old', 'k-mine', 'j-old', 'j-split', 't-earlier'] };
 
     beforeAll(async () => {
@@ -163,8 +161,7 @@ describe('the page', () => {
         // Undo: the page asks for the history window.
         document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
         expect(posted.some(m => m.kind === 'history')).toBe(true);
-        // The daemon refused the whole batch, so the window carries only an
-        // earlier batch of this actor's, and the acks say so.
+        // The daemon refused the whole batch, so the window carries only an earlier one.
         post({ kind: 'acks', acks: cids.map(cid => ({ cid, op: null, conflict: 'authority' })) });
         const w: HistoryWindow = { start: 0, head: 1, before: {}, ops: [
             { pos: 0, id: 's:1', at: '1', actor: 'human:local', kind: 'text.insert', batch: 't-earlier', batch_first: 0, plan: null, caused_by: null,
@@ -192,10 +189,7 @@ describe('the page', () => {
         expect(new Set(subs.map(s => s.batch)).size).toBe(1);
     });
 
-    // The daemon's lease is the one definition of realizing, and it reaches the
-    // page as a phase. An older host also sent a `realizing` list; it changes nothing.
-    // Beside a heading, only a build about to rewrite it is marked; every
-    // other state is in the words, the outline and the ruler.
+    // Realizing reaches the page as a phase; an older host's `realizing` list changes nothing.
     it("draws each feature's phase as the projection says it", () => {
         post({ kind: 'projection', proj: proj([block('h', 'heading', 'Title'), block('p', 'paragraph', 'one two')],
             { head: 40, phases: { h: 'queued' } }), realizing: ['h'] });
@@ -219,8 +213,7 @@ describe('the page', () => {
         expect(dot('g').classList.contains('is-theirs')).toBe(true);
         expect(dot('g').title).toBe('bob’s edits, not handed off yet; your hand-off does not send them');
         expect(dot('g').textContent).toBe('');                             // an orange dot; whose, on hover
-        // Go to a feature (⌘⇧O; in VS Code its keybinding sends the message):
-        // every action and every feature, by name.
+        // Go to a feature (⌘⇧O; in VS Code its keybinding sends the message).
         post({ kind: 'go-to' });
         const pal = document.querySelector('.codoc-palette') as HTMLElement;
         expect(pal.hidden).toBe(false);
@@ -280,8 +273,7 @@ describe('the page', () => {
         expect(['a', 'b', 'c'].map(fid => row(fid).style.getPropertyValue('--codoc-depth'))).toEqual(['0', '1', '1']);
     });
 
-    // A is a group (it has child headings and no code), so its words are
-    // structure, not a request, and its row never reads edited; B is a feature.
+    // A is a group (children, no code), so its row never reads edited; B is a feature.
     it("draws a rename in the tree from the page's own document, before any projection, as edited", async () => {
         expect(row('b').textContent).toBe('B');
         expect(row('b').querySelector('.codoc-dot')!.classList.contains('codoc-dot-synced')).toBe(true);
@@ -305,9 +297,7 @@ describe('the page', () => {
         expect(posted.map(m => m.kind)).toEqual(['submit']);
     });
 
-    // A plan is reviewed one at a time, and the review survives everything
-    // that is not the person: a projection that answers someone else's edit
-    // puts the caret back, which must not close the card.
+    // An adoption puts the caret back, which must not close the plan under review.
     it('keeps the plan under review through an adoption, and after a verdict leaves the view where it is', async () => {
         const plans = [{ id: 'pl1', actor: 'agent:claude-code', kind: 'edit', target: 'p', note: 'adds `x`', status: 'open', hands_off: ['h'] },
                        { id: 'pl2', actor: 'human:gh:theo', kind: 'edit', target: 'q', note: '', status: 'open' }];
@@ -330,8 +320,7 @@ describe('the page', () => {
         (Array.from(card.querySelectorAll('button')).find(b => b.textContent === 'Accept and hand off') as HTMLButtonElement).click();
         const subs = posted.filter(m => m.kind === 'submit').flatMap(m => (m as { subs: Submission[] }).subs);
         expect(subs.map(s => [s.kind, s.target])).toEqual([['plan.accept', { pid: 'pl1' }], ['feature.handoff', { fid: 'h' }]]);
-        // jsdom lays nothing out, so no plan is "in view": the review ends and
-        // the view stays put; ⌥] goes on to the next plan, in page order.
+        // jsdom lays nothing out, so no plan is "in view": the review ends; ⌥] goes on.
         expect(card.hidden).toBe(true);
         // The daemon answers the verdict: Claude's plan is no longer offered.
         post({ kind: 'projection', proj: proj([block('h', 'heading', 'Title'), block('p', 'paragraph', 'one two'), block('q', 'paragraph', 'other!')],
@@ -339,8 +328,8 @@ describe('the page', () => {
         altBracket();
         expect(card.textContent).toContain('theo');
         expect(Array.from(card.querySelectorAll('button')).map(b => b.textContent)).toContain('Accept');
-        // Its words under the pointer say nothing more while its card is open; once the review ends, they say who.
-        // (This page's own edits from the tests above draw over q, so the words are set down by hand, as a paint is drawn.)
+        // No hover card while its plan card is open; once the review ends, one says who.
+        // (Earlier tests' edits draw over q, so the paint is set down by hand.)
         const words = Object.assign(document.createElement('span'), { className: 'codoc-paint codoc-plan-open', textContent: 'other' });
         Object.assign(words.dataset, { tip: 'theo suggests this', plan: 'pl2' });
         document.querySelector('.codoc-page')!.append(words);

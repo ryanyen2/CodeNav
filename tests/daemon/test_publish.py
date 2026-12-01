@@ -1,6 +1,4 @@
-"""The publisher's memo is a pure-function cache (docs/model.md, Cache keys):
-after any op, a warm ``Publisher`` writes what a cold one would, byte for
-byte, and a move re-derives only the features whose body it changed."""
+"""A warm ``Publisher`` writes what a cold one would (docs/model.md, Cache keys)."""
 import random
 
 from codoc.calculus import ops as K
@@ -52,9 +50,7 @@ def live_text_blocks(s: Store) -> list[str]:
 
 
 def test_a_warm_publisher_writes_what_a_cold_one_would_through_structure_and_plans(tmp_path):
-    """Text and structural ops in a random order: moves, Tab-style moves,
-    splits, merges, deletes and their undo, levels and kinds, new headings
-    that become groups, plans opened and decided, bindings, hand-offs."""
+    """Random text, structural, plan, binding and hand-off ops."""
     for seed in range(4):
         clock = Clock()
         s, loop, me, mate = tree(clock)
@@ -143,9 +139,7 @@ def test_a_warm_publisher_writes_what_a_cold_one_would_through_structure_and_pla
 
 
 def test_a_restore_into_another_feature_takes_the_removal_off_the_first(tmp_path):
-    """A paragraph deleted from `a` keeps its rank where it died. Once `a` has
-    moved away that place is in `b`, and restoring it puts it in `b`'s body: `a`
-    no longer shows the removal, though its own blocks are as they were."""
+    """A deleted paragraph keeps its rank, which a move put into `b`: restoring it there clears `a`'s removal."""
     s, loop, me, _ = tree(Clock())
     warm = Publisher(tmp_path / ".codoc", ROOT)
     (tmp_path / ".codoc").mkdir()
@@ -161,10 +155,7 @@ def test_a_restore_into_another_feature_takes_the_removal_off_the_first(tmp_path
 
 
 def test_a_plan_leaving_the_page_through_another_feature_ends_the_proposal(tmp_path):
-    """A plan whose target was deleted is offered while its words are on the
-    page. It wrote into `a` and `c`, then took its words in `c` back; when a
-    person deletes its words in `a`, nothing of it is left to decide, and `c`
-    is no longer `proposed`, though nothing in `c` changed."""
+    """Deleting a plan's last words in `a` ends it, so `c` stops being `proposed` though nothing in `c` changed."""
     s, loop, me, _ = tree(Clock())
     (tmp_path / ".codoc").mkdir()
     warm = Publisher(tmp_path / ".codoc", ROOT)
@@ -183,8 +174,6 @@ def test_a_plan_leaving_the_page_through_another_feature_ends_the_proposal(tmp_p
 
 
 def test_a_move_re_derives_only_the_features_it_changed(tmp_path, monkeypatch):
-    """Moving one feature's subtree re-derives that feature and those whose
-    body or next heading it changed, not the tree."""
     import codoc.daemon.publish as P
 
     s, _, me, _ = tree(Clock())
@@ -206,10 +195,7 @@ def test_a_move_re_derives_only_the_features_it_changed(tmp_path, monkeypatch):
 
 
 def test_accepting_a_plan_whose_words_moved_to_another_feature_ends_their_claim(tmp_path):
-    """Accepting a plan turns its words into ordinary text without writing
-    them, and the verdict touches the blocks its ops named. A split that
-    carried the words into another block, moved since into `c`, leaves `c`'s
-    blocks as they were: the plans head is what says `c`'s claim has gone."""
+    """The verdict touches no block in `c`; the plans head is what ends `c`'s claim."""
     s, loop, me, _ = tree(Clock())
     (tmp_path / ".codoc").mkdir()
     warm = Publisher(tmp_path / ".codoc", ROOT)
@@ -227,8 +213,7 @@ def test_accepting_a_plan_whose_words_moved_to_another_feature_ends_their_claim(
 
 
 def test_the_realizing_lease_is_in_the_key(tmp_path):
-    """The lease is the one input from outside the store: taking it and
-    letting it go change the phase with no op."""
+    """The lease is the one input from outside the store."""
     import json
     import os
 

@@ -1,39 +1,12 @@
-"""github_auth.py: the live GitHub edge for the hub's authorization.
-
-``auth.py`` makes the decisions (permission to role, sessions, the ``authorize``
-gate). This module is the part that talks to GitHub for it:
-
-  • the OAuth authorization-code web flow: a visitor signs in on github.com and
-    the hub exchanges the returned code for a short-lived user token, held only
-    long enough to read their login;
-  • the collaborator-permission check, run with the maintainer's or the App
-    installation's token, never the visitor's, because ``GET /repos/{owner}/{repo}/
-    collaborators/{login}/permission`` requires the caller to have push access.
-
-HTTP is injected (``http_get`` / ``http_post`` callables), so URL-building and
-response-parsing are unit-testable without network; the live default uses ``httpx``
-(the ``serve`` extra). Config comes from the environment (see
-``docs/serve-deployment.md``):
-
-    CODOC_GITHUB_CLIENT_ID / CODOC_GITHUB_CLIENT_SECRET  the OAuth App
-    CODOC_GITHUB_TOKEN     a token with push access to the repo (an App installation
-                           token or a maintainer's personal token), used only for the
-                           collaborator-permission call and never handed to an agent
-    CODOC_SERVE_REPO       owner/repo being served
-    CODOC_GITHUB_API       API base (default https://api.github.com; set for GHE)
-    CODOC_GITHUB_WEB       OAuth base (default https://github.com; set for GHE)
-"""
+"""The hub's calls to GitHub: the OAuth web flow, whose short-lived user token is held only
+to read the login, and the collaborator-permission check, which needs push access and so
+runs with the maintainer's token, never the visitor's. Configuration comes from the
+environment (docs/serve-deployment.md, GitHub auth)."""
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Callable
 from urllib.parse import urlencode
-
-# http_get(url, headers) -> (status_code, parsed_json_or_None)
-# http_post(url, data, headers) -> (status_code, parsed_json_or_None)
-HttpGet = Callable[[str, dict], "tuple[int, object]"]
-HttpPost = Callable[[str, dict, dict], "tuple[int, object]"]
 
 _DEFAULT_API = "https://api.github.com"
 _DEFAULT_WEB = "https://github.com"
@@ -51,10 +24,9 @@ class GithubAuthConfig:
     web_base: str = _DEFAULT_WEB
 
     @classmethod
-    def from_env(cls, environ: dict | None = None) -> "GithubAuthConfig | None":
-        """Build the config from the environment, or ``None`` when the hub auth is
-        not fully configured (so the caller can keep the hub localhost-only)."""
-        env = environ if environ is not None else os.environ
+    def from_env(cls) -> "GithubAuthConfig | None":
+        """The config from the environment, or None when hub auth is not fully configured."""
+        env = os.environ
         client_id = (env.get("CODOC_GITHUB_CLIENT_ID") or "").strip()
         client_secret = (env.get("CODOC_GITHUB_CLIENT_SECRET") or "").strip()
         token = (env.get("CODOC_GITHUB_TOKEN") or "").strip()
@@ -75,49 +47,23 @@ class GithubAuthConfig:
         )
 
 
-def authorize_url(config: GithubAuthConfig, *, state: str, redirect_uri: str) -> str:
-    """The github.com URL a visitor is redirected to, to sign in and consent."""
-    query = urlencode({
-        "client_id": config.client_id,
-        "redirect_uri": redirect_uri,
-        "scope": _OAUTH_SCOPE,
-        "state": state,
-        "allow_signup": "false",
-    })
-    return f"{config.web_base}/login/oauth/authorize?{query}"
-
-
-def parse_token_response(payload: object) -> str | None:
-    """The user access token from the exchange response, or ``None`` on failure
-    (GitHub returns ``{"error": …}`` with HTTP 200 on a bad/expired code)."""
-    if not isinstance(payload, dict):
-        return None
-    token = payload.get("access_token")
-    return token if isinstance(token, str) and token else None
-
-
-def parse_permission_response(payload: object) -> str | None:
-    """The collaborator ``permission`` level (admin/write/read/none) or ``None``."""
-    if not isinstance(payload, dict):
-        return None
-    perm = payload.get("permission")
-    return perm if isinstance(perm, str) and perm else None
-
-
 class GithubOAuth:
-    """The visitor-facing OAuth flow: authorize URL → code → user token → login."""
+    """The visitor's OAuth flow: authorize URL, code, short-lived user token, login."""
 
-    def __init__(self, config: GithubAuthConfig, *,
-                 http_get: HttpGet | None = None, http_post: HttpPost | None = None):
+    def __init__(self, config: GithubAuthConfig):
         self.config = config
-        self._get = http_get or _httpx_get
-        self._post = http_post or _httpx_post
 
     def authorize_url(self, *, state: str, redirect_uri: str) -> str:
-        return authorize_url(self.config, state=state, redirect_uri=redirect_uri)
+        query = urlencode({
+            "client_id": self.config.client_id,
+            "redirect_uri": redirect_uri,
+            "scope": _OAUTH_SCOPE,
+            "state": state,
+            "allow_signup": "false",
+        })
+        return f"{self.config.web_base}/login/oauth/authorize?{query}"
 
     def exchange_code(self, code: str, *, redirect_uri: str) -> str | None:
-        """Exchange the callback ``code`` for a short-lived user access token."""
         url = f"{self.config.web_base}/login/oauth/access_token"
         data = {
             "client_id": self.config.client_id,
@@ -126,18 +72,18 @@ class GithubOAuth:
             "redirect_uri": redirect_uri,
         }
         try:
-            status, payload = self._post(url, data, {"Accept": "application/json"})
+            status, payload = _httpx_post(url, data, {"Accept": "application/json"})
         except Exception:  # noqa: BLE001 (a network failure denies by default)
             return None
-        if status != 200:
+        if status != 200 or not isinstance(payload, dict):
             return None
-        return parse_token_response(payload)
+        token = payload.get("access_token")      # a bad code is {"error": …} with HTTP 200
+        return token if isinstance(token, str) and token else None
 
     def fetch_login(self, user_token: str) -> str | None:
-        """Read the signed-in user's GitHub login from their (short-lived) token."""
         url = f"{self.config.api_base}/user"
         try:
-            status, payload = self._get(url, _bearer(user_token))
+            status, payload = _httpx_get(url, _bearer(user_token))
         except Exception:  # noqa: BLE001
             return None
         if status != 200 or not isinstance(payload, dict):
@@ -147,14 +93,10 @@ class GithubOAuth:
 
 
 class GithubCollaboratorResolver:
-    """Implements the ``CollaboratorResolver`` protocol against the live GitHub REST
-    API, using the MAINTAINER/App token (which has push access), never a visitor
-    token. A non-collaborator (404) or any error resolves to ``None`` so
-    ``auth.authorize`` denies by default."""
+    """``auth.CollaboratorResolver`` on the maintainer's token, never a visitor's; any failure denies."""
 
-    def __init__(self, config: GithubAuthConfig, *, http_get: HttpGet | None = None):
+    def __init__(self, config: GithubAuthConfig):
         self.config = config
-        self._get = http_get or _httpx_get
 
     def permission(self, login: str) -> str | None:
         if not login:
@@ -162,20 +104,19 @@ class GithubCollaboratorResolver:
         url = (f"{self.config.api_base}/repos/{self.config.owner}/{self.config.repo}"
                f"/collaborators/{login}/permission")
         try:
-            status, payload = self._get(url, _bearer(self.config.token))
+            status, payload = _httpx_get(url, _bearer(self.config.token))
         except Exception:  # noqa: BLE001 (deny by default on any failure)
             return None
-        if status != 200:
+        if status != 200 or not isinstance(payload, dict):
             return None  # 404 = not a collaborator; 403 = our token lacks push access
-        return parse_permission_response(payload)
+        perm = payload.get("permission")
+        return perm if isinstance(perm, str) and perm else None
 
 
-def build_auth_context(config: GithubAuthConfig, *, ttl_seconds: float | None = None):
-    """Assemble an :class:`codoc.serve.auth.AuthContext` backed by live GitHub."""
-    from codoc.serve.auth import DEFAULT_TTL_SECONDS, AuthContext, SessionStore
+def build_auth_context(config: GithubAuthConfig):
+    from codoc.serve.auth import AuthContext, SessionStore
 
-    store = SessionStore(ttl_seconds=ttl_seconds or DEFAULT_TTL_SECONDS)
-    return AuthContext(store=store, resolver=GithubCollaboratorResolver(config), oauth=GithubOAuth(config))
+    return AuthContext(store=SessionStore(), resolver=GithubCollaboratorResolver(config), oauth=GithubOAuth(config))
 
 
 def _bearer(token: str) -> dict:

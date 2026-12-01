@@ -1,20 +1,11 @@
-/**
- * highlight.ts: syntax colours for a code preview (sources.ts), line by line.
- *
- * The languages codoc indexes are Python and the TypeScript family, so this
- * knows their comments, strings (a triple-quoted string, a template literal
- * or a block comment may run on over lines; `State` carries it), numbers,
- * keywords, decorators and the names a definition or a call gives. The
- * colours come from the VS Code theme (app.css, `.tok-*`).
- *
- * ponytail: a tokenizer for two language families, not a grammar; a
- * TextMate grammar (or a highlighting package) when a preview needs more.
- */
+// Syntax colours for a code preview (sources.ts), line by line, for Python and the TypeScript family.
+// ponytail: a tokenizer for two language families, not a grammar; a
+// TextMate grammar (or a highlighting package) when a preview needs more.
 
-export type Lang = 'py' | 'ts' | 'plain';
-export type Token = [cls: string, text: string];
+type Lang = 'py' | 'ts' | 'plain';
+type Token = [cls: string, text: string];
 /** What an earlier line left open: the token that closes it, and its class. */
-export interface State { close: string | null; cls: string }
+interface State { close: string | null; cls: string }
 
 const PY = new Set(('and as assert async await break class continue def del elif else except finally for from global if '
     + 'import in is lambda match nonlocal not or pass raise return try while with yield None True False self cls').split(' '));
@@ -56,7 +47,7 @@ export function tokens(line: string, lang: Lang, state: State): Token[] {
         const ch = line[i];
         let m: RegExpExecArray | null;
         if ((lang === 'py' && ch === '#') || (lang === 'ts' && rest.startsWith('//'))) { push('tok-c', rest); break; }
-        // What may run on over lines: a triple-quoted string, a block comment, a template literal.
+        // A triple-quoted string, a block comment or a template literal may run on over lines.
         const open = lang === 'py' ? /^[rbfuRBFU]{0,2}(?:"""|''')/.exec(rest)?.[0]
             : rest.startsWith('/*') ? '/*' : rest.startsWith('`') ? '`' : undefined;
         if (open) {

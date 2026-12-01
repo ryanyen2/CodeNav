@@ -1,8 +1,4 @@
-"""What another process reads: the queue and the state of the tree, one
-feature's history, the authoring language. The CLI and the MCP tools share
-these. Each reads the workspace ``client.read`` gives: this process's own when
-it applies, else the logs replayed read-only.
-"""
+"""What the CLI and the MCP tools read: the queue, one feature's history, the authoring language."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -28,12 +24,9 @@ def doc_language_block(codoc_dir: str | Path) -> dict:
 
 
 def queue_status(codoc_dir: str | Path) -> dict:
-    """Where the tree stands for its builder, all of it from one replay of
-    the logs on disk; only the realizing lease, which the store does not hold,
-    is read from ``status.json``. ``queued_list`` is what is left to build;
-    ``reported_list`` is what this turn's calls cited (``epoch.note_cited``),
-    which settles when the turn ends. State ``reported`` says every queued
-    hand-off is reported."""
+    """Where the tree stands for its builder; only the realizing lease comes from ``status.json``.
+
+    ``reported_list`` is what this turn's calls cited, which settles when the turn ends."""
     store = read(codoc_dir).store
     heads = store.headings()
     phases = {h.id: phase(store, h.id) for h in heads}
@@ -59,20 +52,10 @@ def queue_status(codoc_dir: str | Path) -> dict:
 
 
 def read_history(codoc_dir: str | Path, feature_id: str, limit: int = 20, *, ops: bool = False) -> dict:
-    """One feature's last ``limit`` changes, in the order they happened, and
-    who wrote each span of its body.
+    """One feature's last ``limit`` changes, oldest first, and who wrote each span of its body.
 
-    A change is what a reader means by one: a gesture, a reflect pass, an
-    amend, a plan's opening, a verdict. The writers give each one batch, so a
-    row is a run of consecutive ops of one batch in the log, except that a
-    hand-off, a verdict or a realization is a row of its own. Two rows can
-    share a batch, so a row carries none and is known only by its place. Each
-    row says when, who, the plan its ops carry, the hand-off they answer
-    (``caused_by``) and a one-line ``summary`` of what they did. With ``ops`` a
-    row also lists its ops, each with what it touched: ``text``, the words
-    inserted or removed or a hand-off's ``asked``; ``symbol``, the code a
-    binding names; ``mark``, a mark's kind, on or off, and what it points at.
-    Each attribution run carries its words."""
+    A row is a run of consecutive ops of one batch, except that a hand-off, a verdict or
+    a realization is a row of its own; two rows can share a batch, so a row names none."""
     store = read(codoc_dir).store
     if feature_id not in store.blocks:
         return {"ok": False, "error": f"no feature {feature_id!r}"}
@@ -142,10 +125,7 @@ _COUNTED = {K.BLOCK_SET: ("block reformatted", "blocks reformatted"), K.BLOCK_SP
 
 
 def _summary(entries: list[dict]) -> str:
-    """What one batch did, as a reader would say it: the gesture first (a
-    hand-off, a verdict, a realization), then blocks added, words added and
-    removed, other structure, bindings and marks. Conflicted ops did nothing
-    and are left out of the counts."""
+    """What one batch did, the gesture first; conflicted ops did nothing and are not counted."""
     live = [e for e in entries if not e.get("conflict")]
     parts: list[str] = []
     for e in live:

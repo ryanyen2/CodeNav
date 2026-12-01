@@ -1,30 +1,6 @@
-"""Rewrite an existing tree in another authoring language (``codoc translate``).
-
-Setting ``doc_language`` changes the language codoc writes in from then on. It
-never touches prose already in the tree; this is the conversion the author asks
-for.
-
-Per feature:
-
-1. Send the title and the description blocks a person reads as prose
-   (paragraphs, list items, tables; not diagrams or code) to the model, keyed by
-   block id.
-2. Check the answer:
-   - every block came back, as the same kind of block;
-   - the title does not collide with a sibling's;
-   - the prose is in the target language.
-3. Write every block through ``Workspace.amend`` as ``translator:<lang>``,
-   all of them or none (a block ``plan_ingest`` refuses, such as one holding
-   an open plan's words, stops the feature):
-   - on the trunk when machines wrote every block it rewrites;
-   - as one plan when a person wrote one of them, the feature has pending
-     intent, or the translation drops a citation, link or bold span the person
-     placed, so the person's words are never replaced without a look.
-
-A feature with an open plan is skipped, so a re-run never stacks a second
-translation. Features are picked by their detected language, so an
-interrupted run can be run again.
-"""
+"""Rewrite an existing tree in another authoring language (``codoc translate``; docs/workflows.md,
+The authoring language). Each feature's translation is checked, then written whole through
+``Workspace.amend``. Features are picked by detected language, so an interrupted run can rerun."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -50,11 +26,9 @@ class Skipped:
 
 @dataclass
 class TranslateResult:
-    considered: int = 0
     already: int = 0
     translated: int = 0
     planned: int = 0
-    calls: int = 0
     skipped: list[Skipped] = field(default_factory=list)
 
     def summary(self) -> str:
@@ -68,7 +42,6 @@ class TranslateResult:
 
 
 def _item(ws: Workspace, fid: str) -> dict:
-    """What the model is sent for one feature."""
     return {"id": fid, "title": title(ws.store, fid, "rejected"),
             "blocks": description_blocks(ws.store, fid, PROSE_BLOCKS)}
 
@@ -86,27 +59,26 @@ def translate_tree(ws: Workspace, *, language: DocLanguage | None = None, dry_ru
     res = TranslateResult()
     store = ws.store
     heads = store.headings()
-    res.considered = len(heads)
     items = {h.id: _item(ws, h.id) for h in heads}
     wanted = [fid for fid, it in items.items() if detect_prose_language(_prose(it), lang).code != lang.code]
     res.already = len(heads) - len(wanted)
     pending = []
     for fid in wanted:
-        if open_plans_on(store, fid):
+        if open_plans_on(store, fid):  # so a rerun never stacks a second translation
             res.skipped.append(Skipped(fid, items[fid]["title"], "a plan is open on it"))
         else:
             pending.append(fid)
     if limit > 0:
         pending = pending[:limit]
+    parent = {h.id: parent_of(heads, i) for i, h in enumerate(heads)}
     taken: dict[str | None, set[str]] = {}
-    for i, h in enumerate(heads):
-        taken.setdefault(parent_of(heads, i), set()).add(norm_key(items[h.id]["title"]))
+    for h in heads:
+        taken.setdefault(parent[h.id], set()).add(norm_key(items[h.id]["title"]))
 
     for start in range(0, len(pending), BATCH):
         batch = pending[start:start + BATCH]
         try:
             got = propose([items[f] for f in batch], lang, repo_name=repo_name, config=config)
-            res.calls += 1
         except Exception as exc:  # noqa: BLE001 (one bad batch must not sink the run)
             got = {}
             for fid in batch:
@@ -117,7 +89,7 @@ def translate_tree(ws: Workspace, *, language: DocLanguage | None = None, dry_ru
                     res.skipped.append(Skipped(fid, items[fid]["title"], "no translation returned"))
                 continue
             new_title, new_blocks = got[fid]
-            reason = _check(items[fid], new_title, new_blocks, lang, taken.setdefault(_parent(heads, fid), set()))
+            reason = _check(items[fid], new_title, new_blocks, lang, taken.setdefault(parent[fid], set()))
             if reason is None and not dry_run:
                 reason = _write(ws, fid, new_title, new_blocks, actor, lang, res)
             if reason:
@@ -128,13 +100,9 @@ def translate_tree(ws: Workspace, *, language: DocLanguage | None = None, dry_ru
     return res
 
 
-def _parent(heads, fid: str) -> str | None:
-    return parent_of(heads, next(i for i, h in enumerate(heads) if h.id == fid))
-
-
 def _check(item: dict, new_title: str, new_blocks: dict[str, str], lang: DocLanguage, siblings: set[str]) -> str | None:
-    """Why this translation cannot be written, or None. Records the new title
-    among the siblings when it passes."""
+    """Why this translation cannot be written, or None: a block missing or of another kind, a title
+    colliding with a sibling's, prose not in ``lang``. Records the new title among the siblings."""
     if not new_title.strip():
         return "empty title"
     for b in item["blocks"]:
@@ -156,9 +124,8 @@ def _check(item: dict, new_title: str, new_blocks: dict[str, str], lang: DocLang
 
 def _write(ws: Workspace, fid: str, new_title: str, new_blocks: dict[str, str], actor: str, lang: DocLanguage,
            res: TranslateResult) -> str | None:
-    """Write the feature's translation as one amend, all of it or none
-    (trunk or plan is the machine gate's call, in ``Workspace.amend``). Returns why nothing was
-    written, or None."""
+    """Write the translation as one amend, all or none (trunk or plan is ``Workspace.amend``'s call);
+    why nothing was written, or None."""
     rewrites = [(fid, "text", new_title, None)]
     for bid, md in new_blocks.items():
         block = ws.store.blocks.get(bid)

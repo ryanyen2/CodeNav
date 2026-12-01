@@ -1,19 +1,6 @@
-/**
- * table.ts: a table block read as a table and edited as its Markdown.
- *
- * A table is a source block (its `source` field holds the `| a | b |` lines,
- * which is what the store keeps and what is edited). Raw lines do not line up
- * and a long cell runs off the column, so while the caret is elsewhere the
- * block is drawn as a table. When the caret enters it (an arrow key, a find
- * match, a click on a cell, which puts the caret in that cell's text) the raw
- * lines are shown and edited as before. Changes on it are painted in its cells,
- * as on the lines (decorations.ts hands them over as a node decoration's spec),
- * so a teammate's edit never swaps the table for its lines. Lines that are not
- * a table yet stay raw.
- *
- * The raw text stays the node's content; the drawn table is a sibling the
- * editor ignores, rebuilt from the text when the text changes.
- */
+// A table block: its `source` lines are the node's content and what is edited, but while the
+// caret is elsewhere a drawn table (a sibling the editor ignores) shows instead, painted
+// from the spec decorations.ts hands over, so a teammate's edit never swaps it for the lines.
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { DOMSerializer } from '@tiptap/pm/model';
 import { Plugin, TextSelection } from '@tiptap/pm/state';
@@ -21,13 +8,11 @@ import { Decoration, DecorationSet, type EditorView, type NodeView } from '@tipt
 
 import type { Paint } from '../calc/claims';
 
-/** The cell's words; the offset of their first character in the source, and the offset just past their last. */
+/** A cell's words and their [at, to) offsets in the source. */
 interface Cell { text: string; at: number; to: number }
-export interface Table { head: Cell[]; rows: Cell[][] }
+interface Table { head: Cell[]; rows: Cell[][] }
 
-/** The cells of one `| a | b |` line, each with the offset of its first
- *  non-blank character; null when the line is not a table row. A `\|` is a
- *  pipe inside a cell. */
+/** The cells of one `| a | b |` line, or null when it is not a row. `\|` is a pipe in a cell. */
 function row(line: string, at: number): Cell[] | null {
     const start = line.indexOf('|');
     if (start < 0 || line.slice(0, start).trim() || !line.trimEnd().endsWith('|')) return null;
@@ -61,11 +46,8 @@ export function parseTable(src: string): Table | null {
     return { head: rows[0], rows: rows.slice(2) };
 }
 
-/** A paint over the source, in UTF-16 offsets of the block's text. */
-type CellPaint = Paint;
-
-/** A removal: a mark with no width holding the words, as decorations.ts draws one on the lines. */
-function removal(p: CellPaint): HTMLElement {
+/** A removal: a zero-width mark holding the removed words, for the hover card and "Show removed words". */
+export function removal(p: Pick<Paint, 'cls' | 'title' | 'text'>): HTMLElement {
     const el = document.createElement('span');
     el.className = `codoc-paint codoc-${p.cls}`;
     el.dataset.tip = p.title;
@@ -77,15 +59,12 @@ function removal(p: CellPaint): HTMLElement {
     return el;
 }
 
-/** A cell's words from its source `src[from, to)`: `code` in the code face,
- *  `**bold**` bold, `\|` a pipe, everything else as text; each character in
- *  the paints that cover its offset (or the marker that opened its span), and
- *  each removal before the first character at or after its place. */
-function cellWords(el: HTMLElement, src: string, from: number, to: number, paints: CellPaint[], removals: Array<[number, CellPaint]>): void {
-    let code = false, bold = false, run = '', key = '', covering: CellPaint[] = [];
-    // A marker is not drawn: the paints on one that opens a span (a teammate
-    // made words bold) cover the words it opens, until it closes.
-    let codeBy: CellPaint[] = [], boldBy: CellPaint[] = [];
+/** A cell's words from `src[from, to)` with `code`, `**bold**` and `\|` drawn; each character
+ *  under the paints covering it, each removal before the first character at or after its place. */
+function cellWords(el: HTMLElement, src: string, from: number, to: number, paints: Paint[], removals: Array<[number, Paint]>): void {
+    let code = false, bold = false, run = '', key = '', covering: Paint[] = [];
+    // Markers are not drawn, so paints on an opening marker cover the words it opens.
+    let codeBy: Paint[] = [], boldBy: Paint[] = [];
     const on = (at: number, n: number) => paints.filter(p => p.start < at + n && at < p.end);
     const flush = () => {
         if (!run) return;
@@ -128,8 +107,8 @@ function cellWords(el: HTMLElement, src: string, from: number, to: number, paint
 }
 
 /** The paints decorations.ts handed this table, if any. */
-const paintsOf = (decos: readonly Decoration[]): CellPaint[] =>
-    (decos.find(d => (d.spec as { cells?: CellPaint[] }).cells)?.spec as { cells?: CellPaint[] } | undefined)?.cells ?? [];
+const paintsOf = (decos: readonly Decoration[]): Paint[] =>
+    (decos.find(d => (d.spec as { cells?: Paint[] }).cells)?.spec as { cells?: Paint[] } | undefined)?.cells ?? [];
 
 export function tableView(node: PMNode, view: EditorView, getPos: () => number | undefined, decos: readonly Decoration[] = []): NodeView {
     let current = node;
@@ -141,7 +120,7 @@ export function tableView(node: PMNode, view: EditorView, getPos: () => number |
     dom.prepend(drawn);
     let text = '', painted = '';
 
-    const draw = (n: PMNode, paints: CellPaint[]) => {
+    const draw = (n: PMNode, paints: Paint[]) => {
         const key = JSON.stringify(paints);
         if (n.textContent === text && key === painted && drawn.childElementCount) return;
         text = n.textContent;
@@ -149,10 +128,10 @@ export function tableView(node: PMNode, view: EditorView, getPos: () => number |
         const t = parseTable(text);
         dom.classList.toggle('is-raw', !t);
         if (!t) { drawn.replaceChildren(); return; }
-        // A removal goes to the first cell whose words end at or after its
-        // place (a removed row: the next row's first cell), else the last cell.
+        // A removal goes to the first cell ending at or after its place (a removed row: the
+        // next row's first cell), else the last cell.
         const all = [t.head, ...t.rows].flat();
-        const placed = new Map<Cell, Array<[number, CellPaint]>>();
+        const placed = new Map<Cell, Array<[number, Paint]>>();
         for (const p of paints.filter(q => q.end <= q.start && q.text).sort((a, b) => a.start - b.start)) {
             const c = all.find(x => x.to >= p.start) ?? all[all.length - 1];
             placed.set(c, [...(placed.get(c) ?? []), [Math.max(p.start, c.at), p]]);
@@ -177,7 +156,7 @@ export function tableView(node: PMNode, view: EditorView, getPos: () => number |
         drawn.replaceChildren(table);
     };
 
-    // A click on a cell puts the caret in that cell's words in the raw lines.
+    // A click on a cell puts the caret in that cell's words in the lines.
     drawn.addEventListener('mousedown', ev => {
         ev.preventDefault();
         const pos = getPos();
@@ -193,22 +172,19 @@ export function tableView(node: PMNode, view: EditorView, getPos: () => number |
         dom,
         contentDOM: spec.contentDOM as HTMLElement,
         update(n, outer) {
-            // Any change of attributes (id, head, kind, label) is drawn again from scratch.
             if (!n.sameMarkup(current)) return false;
             current = n;
             draw(n, paintsOf(outer));
             return true;
         },
-        // Only a press on the drawn table is the view's own; a drag over it
-        // still reaches the editor, so a block can be dropped there.
+        // Only presses: a drag over the table still reaches the editor, so a block can drop there.
         stopEvent: ev => drawn.contains(ev.target as Node) && /^(mouse|pointer|click|dblclick)/.test(ev.type),
         ignoreMutation: m => m.type !== 'selection' && drawn.contains(m.target),
     };
 }
 
-/** Marks the table holding the caret, which shows its raw lines; and moves an
- *  up or down arrow into a drawn table, whose lines the browser cannot put a
- *  caret in while they are hidden. */
+/** Marks the table holding the caret (it shows its lines), and moves an up or down arrow into
+ *  a drawn table, since the browser cannot put a caret in its hidden lines. */
 export function tableEditing(): Plugin {
     return new Plugin({
         props: {

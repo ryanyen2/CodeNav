@@ -1,17 +1,7 @@
 /**
- * markdown.ts: the Markdown form in the editor. A paste is read with
- * `parseBlocks` and `parseInline`, and a copied card is written with `fenceOf`
- * and `renderInline`.
- *
- * A port of `codoc/calculus/block_md.parse` and `inline_md.parse` and
- * `render`; the format is docs/model.md, "The Markdown form". Both must give
- * the same blocks and spans for the same text, except that a paste keeps each
- * line of prose a paragraph of its own where the store joins the lines of one
- * paragraph. `src/test/fixtures/markdown-cases.json` holds the Python codecs'
- * output and the tests compare against it.
- *
- * Offsets are Unicode scalars, as everywhere the store counts, so the parsers
- * work on arrays of code points rather than on UTF-16 strings.
+ * The Markdown form in the editor: a paste is read with `parseBlocks`/`parseInline`, a copied card
+ * written with `fenceOf`. A port of `codoc/calculus/block_md` and `inline_md` (docs/model.md), pinned
+ * by src/test/fixtures/markdown-cases.json, except a paste keeps each prose line a paragraph.
  */
 import { MAX_LEVEL, SOURCE, type Layout, type Span } from './projection';
 
@@ -22,15 +12,14 @@ export interface BlockSpec {
     text: string;
     /** The non-Text fields: `lang`, `derived`, or a `codoc:` fence's JSON. */
     content: Record<string, unknown>;
-    /** Set only where the Markdown carried an id. */
+    /** Only where the Markdown carried one. */
     id: string | null;
 }
 
 /** Where a plugin block's `codoc:` fence carries its layout. */
 export const LAYOUT_KEY = '$layout';
 
-/** The layout a `codoc:` fence carries, as `doc.Layout.from_json` reads it, or
- *  null when it has none or it is malformed. */
+/** The layout a `codoc:` fence carries, as `doc.Layout.from_json` reads it; null when absent or malformed. */
 export function fenceLayout(content: Record<string, unknown>): Layout | null {
     const d = content[LAYOUT_KEY];
     const text = d && typeof d === 'object' ? (d as Record<string, unknown>).text ?? [] : null;
@@ -123,8 +112,7 @@ function columns(indent: string): number {
     return col;
 }
 
-/** Lines up to the closing fence (at least `ticks` backticks and nothing else),
- *  and the index after it. An unclosed fence runs to the end. */
+/** Lines up to the closing fence (`ticks` or more backticks alone), and the index after it. */
 function fenceBody(lines: string[], i: number, ticks: number): [string, number] {
     const body: string[] = [];
     for (; i < lines.length; i++) {
@@ -151,8 +139,6 @@ function fenced(info: string, words: string[], bid: string | null, body: string)
     return spec('code', 0, body, info ? { lang: info } : {});
 }
 
-// ── inline ──────────────────────────────────────────────────────────────────
-
 const ESCAPABLE = new Set('*[]\\#`-+.|');
 const CODE_ESCAPABLE = new Set('`\\');
 const TARGET = /^\((codoc:[^)\s]+|https?:\/\/[^)\s]+)\)/;
@@ -168,9 +154,7 @@ export function parseInline(md: string): { text: string; spans: Span[] } {
 
 const at = (cs: string[], i: number, s: string): boolean => cs[i] === s[0] && (s.length === 1 || cs[i + 1] === s[1]);
 
-/** Scan from `i` until `stop` (`]` or `**`) or the end, appending characters
- *  to `out` and spans to `spans`. Returns the index of the stop marker, or -1
- *  when a stop was wanted and the text ended first. */
+/** Scan from `i` to `stop` (`]` or `**`) or the end into `out` and `spans`; the stop's index, or -1 if never reached. */
 function scan(cs: string[], i: number, stop: ']' | '**' | null, out: string[], spans: Span[], links: boolean, bold: boolean): number {
     const n = cs.length;
     while (i < n) {
@@ -201,8 +185,7 @@ function scan(cs: string[], i: number, stop: ']' | '**' | null, out: string[], s
     return stop ? -1 : n;
 }
 
-/** Index of the backtick closing a code span whose content starts at `i`, or
- *  -1 (no closing backtick on this line, or an empty span). */
+/** The backtick closing a code span whose content starts at `i`; -1 if none on this line or empty. */
 function codeEnd(cs: string[], i: number): number {
     let j = i;
     while (j < cs.length && cs[j] !== '\n') {
@@ -233,8 +216,7 @@ function link(cs: string[], i: number, out: string[], spans: Span[]): number {
     return close + 1 + Array.from(m[0]).length;
 }
 
-/** `**text**` at `i`: append it and return the index after it, or -1 when it
- *  is not closed on this line or holds nothing. */
+/** `**text**` at `i`: append it and return the index after it, or -1. */
 function boldAt(cs: string[], i: number, out: string[], spans: Span[]): number {
     const text: string[] = [];
     const inner: Span[] = [];
@@ -246,8 +228,6 @@ function boldAt(cs: string[], i: number, out: string[], spans: Span[]): number {
     out.push(...text);
     return close + 2;
 }
-
-// ── writing ─────────────────────────────────────────────────────────────────
 
 const DEPTH: Record<string, number> = { link: 0, cite: 0, bold: 1, code: 2 };
 const OPEN: Record<string, string> = { link: '[', cite: '[', bold: '**', code: '`' };
@@ -269,8 +249,7 @@ function cutAt(spans: Span[], kind: string, edges: number[]): Span[] {
     return out;
 }
 
-/** Inline Markdown for `text` with `spans`: a port of `inline_md.render`.
- *  Characters that would read as markup are escaped. */
+/** Inline Markdown for `text` with `spans` (`inline_md.render`), escaping what would read as markup. */
 export function renderInline(text: string, spans: Span[]): string {
     const cs = Array.from(text);
     const links = spans.filter(s => (s.kind === 'link' || s.kind === 'cite') && s.end > s.start).sort((a, b) => a.start - b.start);
@@ -319,9 +298,7 @@ const sortedJson = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) =>
     (x && typeof x === 'object' && !Array.isArray(x)
         ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x));
 
-/** A block of a non-builtin kind as its `codoc:` fence: `$layout`, every other
- *  field as JSON, and each non-empty Text field as inline Markdown. `fields`
- *  are projected fields, where a Text field is `{text, spans, ...}`. */
+/** A non-builtin block as its `codoc:` fence: `$layout`, its fields as JSON, each non-empty Text field as inline Markdown. */
 export function fenceOf(kind: string, fields: Record<string, unknown>, layout: Layout): string {
     const obj: Record<string, unknown> = { [LAYOUT_KEY]: layout };
     for (const [k, v] of Object.entries(fields)) {

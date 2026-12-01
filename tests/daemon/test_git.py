@@ -1,22 +1,16 @@
-"""The daemon against everyday git: each test drives a real repository with
-codoc's own `.codoc/.gitignore` and a `Daemon` (no model, no index).
-
-The store is a function of the logs on disk (model.md I6): a batch that finds
-HEAD moved, or its session file taken, rebuilds from disk before it applies
-anything. The daemon's own writes never stop git from pulling, checking out or
-popping a stash (concurrency.md, Git)."""
+"""The daemon against everyday git, on a real repository (concurrency.md, 11. Git)."""
 import json
 import subprocess
 
 import pytest
 
 from codoc.calculus import ops as K
-from codoc.workspace.layout import write_gitignore
 from codoc.daemon.daemon import Daemon
 from codoc.index.changes import ChangeSet
 from codoc.workspace import Workspace
 from codoc.workspace import inbox as I
 from codoc.workspace.inbox import Submission
+from codoc.workspace.layout import write_gitignore
 from tests.helpers import T, seed_loop
 
 SEED = "Retries once before giving up."
@@ -50,8 +44,7 @@ def daemon(root):
 
 
 def type_(d: Daemon, words: str, cid: str) -> None:
-    """The editor host appends one keystroke batch to `inbox/ide.jsonl`,
-    anchored on the text it shows; the daemon drains it."""
+    """Append one keystroke batch to `inbox/ide.jsonl`, as the editor host does."""
     last = list(d.ws.store.blocks["p1"].text().live_refs())[-1]
     I.submit(d.codoc_dir, "ide", [Submission(cid=cid, kind=K.TEXT_INSERT, target={"bid": "p1", "path": "text"},
                                              payload={"after": list(last), "text": words})])
@@ -65,10 +58,7 @@ def ack_of(d: Daemon, cid: str) -> dict:
 
 @pytest.mark.parametrize("take", [["stash", "-u"], ["clean", "-fdq", ".codoc/log"]], ids=["stash -u", "clean"])
 def test_words_typed_after_git_takes_the_session_file_survive_a_rebuild(repo, take):
-    """`git stash -u`, `git clean -fd` or VS Code's "Discard All Changes" takes
-    the open session file. The next batch rebuilds from disk and opens a new
-    session: words anchored on what git took are refused by name, and words
-    typed after that land in a file a rebuild reads."""
+    """`git stash -u`, `git clean` or Discard All take the session file: the next batch rebuilds and opens a new one."""
     root, git = repo
     d = daemon(root)
     seed_loop(d.ws)
@@ -85,9 +75,7 @@ def test_words_typed_after_git_takes_the_session_file_survive_a_rebuild(repo, ta
 
 
 def test_a_session_file_git_brings_back_wakes_the_daemon_and_is_read(repo):
-    """`git stash -u`, then `git stash pop`: the session file comes back with
-    HEAD where it was. Its arrival starts a batch, and the batch reads it, so
-    the editor shows the restored words and nobody types them twice."""
+    """`git stash pop` brings the session file back; its arrival starts a batch that reads it."""
     root, git = repo
     d = daemon(root)
     seed_loop(d.ws)
@@ -104,10 +92,7 @@ def test_a_session_file_git_brings_back_wakes_the_daemon_and_is_read(repo):
 
 
 def test_git_taking_or_putting_back_the_daemons_own_session_file_wakes_it(repo):
-    """The daemon's appends to its own session file do not start a batch, but
-    `git stash -u` taking that file does, and so does `git stash pop` putting
-    it back, so the editor stops showing the stashed words at once and shows
-    them again on the pop."""
+    """Its own appends do not wake the daemon, but git taking or restoring the file does."""
     root, git = repo
     d = daemon(root)
     seed_loop(d.ws)
@@ -125,9 +110,7 @@ def test_git_taking_or_putting_back_the_daemons_own_session_file_wakes_it(repo):
 
 
 def test_commit_then_checkout_back_before_the_daemon_looks(repo):
-    """`git checkout -b feat`, type, `git commit -am wip && git checkout main`:
-    the first batch after sees main's sha, the one it saw last, but not the
-    branch it saw last, and the checkout took its session file."""
+    """Same sha as last seen, different branch, and the checkout took the session file."""
     root, git = repo
     d = daemon(root)
     seed_loop(d.ws)
@@ -146,9 +129,7 @@ def test_commit_then_checkout_back_before_the_daemon_looks(repo):
 
 
 def test_a_commit_does_not_leave_a_tracked_log_modified(repo):
-    """After a commit the daemon's next batch starts a new session, so what is
-    typed after it goes to a new file and the committed one is left alone, and
-    a checkout of a branch without it works."""
+    """After a commit the next batch starts a new session, so the committed file stays clean."""
     root, git = repo
     git("branch", "older")
     d = daemon(root)
@@ -162,9 +143,7 @@ def test_a_commit_does_not_leave_a_tracked_log_modified(repo):
 
 
 def test_git_stash_pop_succeeds_after_the_person_typed(repo):
-    """Code stashed before a pull, a few words typed, `git stash pop`: the
-    export the daemon rewrites is not tracked, so the pop has nothing of
-    codoc's to refuse over."""
+    """The export the daemon rewrites is untracked, so the pop has nothing of codoc's to refuse over."""
     root, git = repo
     d = daemon(root)
     seed_loop(d.ws)
@@ -180,8 +159,7 @@ def test_git_stash_pop_succeeds_after_the_person_typed(repo):
 
 
 def test_switching_branches_with_unsaved_doc_edits(repo):
-    """Words typed and not committed are in an untracked session file, which a
-    checkout carries across, as it does uncommitted code."""
+    """Uncommitted words are in an untracked session file, which a checkout carries across."""
     root, git = repo
     d = daemon(root)
     seed_loop(d.ws)
@@ -200,8 +178,7 @@ def test_switching_branches_with_unsaved_doc_edits(repo):
 
 
 def test_checking_out_a_branch_from_before_codoc_and_back(repo):
-    """On a branch that predates the docs the daemon rebuilds and publishes;
-    the export it leaves there does not stop the checkout back."""
+    """The export left on a pre-codoc branch does not block the checkout back."""
     root, git = repo
     git("branch", "release-1.0")
     d = daemon(root)
@@ -217,9 +194,7 @@ def test_checking_out_a_branch_from_before_codoc_and_back(repo):
 
 
 def test_git_pull_with_unsaved_doc_edits_when_a_teammate_pushed_docs(tmp_path, git_env):
-    """Alice types and pushes; Bob has typed and not committed, and pulls. His
-    words are in an untracked session file, and the rebuild after the pull
-    holds both people's."""
+    """Bob's uncommitted words survive his pull of Alice's, and the rebuild holds both."""
     remote = tmp_path / "remote.git"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
     alice = tmp_path / "alice"
@@ -250,9 +225,7 @@ def test_git_pull_with_unsaved_doc_edits_when_a_teammate_pushed_docs(tmp_path, g
 
 
 def test_a_daemon_start_leaves_the_committed_gitignore_alone(repo):
-    """`codoc init` writes `.codoc/.gitignore` once. A daemon start does not
-    write it again, so one from an earlier commit, or one a person changed
-    (here, to keep the logs out of git), is not left modified."""
+    """Only `codoc init` writes `.codoc/.gitignore`, so a committed or edited one is not left modified."""
     root, git = repo
     gitignore = root / ".codoc" / ".gitignore"
     gitignore.write_text(gitignore.read_text().replace("!log/\n!log/**\n", ""))

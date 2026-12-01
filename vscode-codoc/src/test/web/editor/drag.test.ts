@@ -15,8 +15,7 @@ describe('moving a block', () => {
     });
 });
 
-// The handle is a CSS `::before` on the block, so a drag is DOM events and no
-// decoration. These deliver the events a browser does.
+// The handle is a CSS `::before`, so a drag is plain DOM events, delivered here as a browser does.
 class FakeDataTransfer {
     private d = new Map<string, string>();
     effectAllowed = 'uninitialized';
@@ -43,10 +42,8 @@ function dragEvent(type: string, target: Element, dt: FakeDataTransfer, clientY 
     return ev;
 }
 
-/** A drag as Chrome delivers it: mousedown in the handle strip (x is negative,
- *  which is where the `::before` sits), dragstart on the block, dragover and
- *  drop on the target, dragend on the source. jsdom lays nothing out, so every
- *  block's box is empty at 0: a drop at y 10 is on its lower half, at 0 on its upper. */
+/** A drag as Chrome delivers it, the mousedown at negative x (the handle). jsdom boxes are
+ *  empty at 0, so a drop at y 10 is on the lower half, at 0 on the upper. */
 function dragBlock(m: Mounted, from: string, to: string, below = true, pressX = -30): FakeDataTransfer {
     const src = domOf(m, from);
     src.dispatchEvent(new window.MouseEvent('mousedown',

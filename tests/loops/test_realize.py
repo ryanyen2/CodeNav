@@ -47,9 +47,7 @@ def test_handoff_queues_directive_and_reflect_under_it_realizes(tmp_path):
 
 
 def test_an_agent_that_attaches_its_new_code_with_caused_by_closes_the_request(tmp_path):
-    """realize.txt tells the agent to attach the symbols it wrote with the
-    item's id as caused_by. The epoch-close pass then has nothing of its own to
-    write, and the request still settles."""
+    """The epoch-close pass has nothing of its own to write, and the agent's citing attach settles it."""
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)
     t = ws.store.blocks["p1"].text()
@@ -64,9 +62,7 @@ def test_an_agent_that_attaches_its_new_code_with_caused_by_closes_the_request(t
 
 
 def test_deleting_a_paragraph_is_pending_intent_and_reaches_the_directive(tmp_path):
-    """A person deleting a whole paragraph changes what the feature says, as
-    deleting its words would. The feature reads edited, the hand-off carries a
-    removed: line, and both survive a snapshot fold."""
+    """A deleted paragraph reads edited and reaches the hand-off as ``removed:``, through a snapshot fold too."""
     from codoc.calculus.ids import START
     from codoc.workspace.snapshot import write_snapshot
     cd = tmp_path / ".codoc"
@@ -97,8 +93,7 @@ def test_withdraw_restores_the_previous_frontier(tmp_path):
                 "payload": {"after": list(t.last_live_ref()), "text": " More."}}], actor="human:local")
     handoff(ws, "h1", actor="human:local")
     assert phase(ws.store, "h1") == "queued"
-    # Taking the hand-off back is the recorded inverse, submitted as the person's
-    # own op — the same gesture the editor sends.
+    # Taking the hand-off back is its recorded inverse, as the editor sends it.
     last = ws.store.by_id[ws.store.watermarks("h1").handoffs[-1]]
     assert ws.submit([dict(b) for b in last.inverse], actor="human:local")[0].conflict is None
     assert phase(ws.store, "h1") == "edited"
@@ -144,10 +139,7 @@ def test_two_human_bolds_are_two_focus_items():
 
 
 def test_an_open_plans_words_inside_a_bold_or_a_link_are_not_the_persons(tmp_path):
-    """The owner bolds "once before" and links "giving up"; a hub suggester's
-    open plan types inside both. Focus and Consult read the words in the
-    ``rejected`` mode, as the description does, so the plan's words are
-    neither quoted as the person's emphasis nor as a page's label."""
+    """Focus and Consult read in the ``rejected`` mode, so a plan's words inside are not quoted."""
     from codoc.calculus.text import LINK
     from codoc.workspace import inbox as I
     from tests.helpers import refs, sub
@@ -184,39 +176,27 @@ def test_request_built_while_the_person_kept_typing_settles(tmp_path):
 
 
 def test_a_deleted_bound_feature_with_delete_code_can_be_settled(tmp_path):
-    """A deleted bound feature handed off with delete_code settles when the
-    pass under the agent's epoch sees every symbol it owned removed, although
-    the delete already detached the bindings and the pass writes no `bind.*`
-    op for it."""
-    from codoc.index.changes import ChangeSet, ChunkRef
-    from codoc.index.graph import Graph
-    from codoc.loops import realize as R
-    from codoc.loops.reflect import reflect
+    """It settles when the epoch's pass sees every symbol it owned removed, with no ``bind.*`` op to cite."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
     ws.submit([{"kind": K.BLOCK_DELETE, "target": {"bid": "h1"}, "payload": {}}], actor=H)
     ws.submit([{"kind": K.FEATURE_HANDOFF, "target": {"fid": "h1"}, "payload": {"delete_code": True}}], actor=H)
     assert queued(ws.store) == ["h1"]
-    # the agent deletes send(); the epoch closes; the reflect pass runs under it
+    # The agent deletes send(); the epoch closes; the reflect pass runs under it.
     cs = ChangeSet(removed=[ChunkRef("c.py::send", "f1", "t1")])
     res = reflect(ws, cs, Graph(), propose=lambda *a, **k: [], under_epoch=True)
-    R.settle(ws, res, sha="abc")
+    settle(ws, res, sha="abc")
     assert queued(ws.store) == [], "the phantom's removal was implemented and it is still queued"
     ws.close()
 
 
 def test_marking_done_with_nothing_handed_off_is_refused_not_a_silent_success(tmp_path):
-    """`feature.realized` settles a request. On a feature that was never
-    handed off there is none, so the op conflicts."""
     ws = Workspace(tmp_path / ".codoc"); seed(ws)
     op = ws.submit([{"kind": K.FEATURE_REALIZED, "target": {"fid": "h1"}, "payload": {"sha": "abc"}}], actor=H)[0]
     assert op.conflict is not None, op.payload
 
 
 def test_only_an_accepted_bind_settles_its_handoff(tmp_path):
-    """A citing bind op under a plan settles the hand-off once a verdict
-    accepted it: an open plan may still be rejected, and a rejected one was
-    undone."""
     ws = Workspace(tmp_path / ".codoc"); seed(ws)
     ho = handoff(ws, "h1", actor=H)
 
@@ -236,8 +216,6 @@ def test_only_an_accepted_bind_settles_its_handoff(tmp_path):
 
 
 def test_a_request_built_as_a_sub_feature_settles_once_its_node_is_accepted(tmp_path):
-    """The agent may build the request as a new node under the feature: an
-    accepted add_node whose bindings cite the hand-off settles it."""
     ws = Workspace(tmp_path / ".codoc"); seed(ws)
     ho = handoff(ws, "h1", actor=H)
     agent = "agent:claude-code"
@@ -252,8 +230,7 @@ def test_a_request_built_as_a_sub_feature_settles_once_its_node_is_accepted(tmp_
 
 
 def test_a_request_that_changed_a_symbol_another_feature_owns_settles(tmp_path):
-    """realize.txt tells the agent to change a shared symbol another feature
-    owns and attach it there. That bind, citing the hand-off, settles it."""
+    """A citing bind on the shared symbol's owner settles the hand-off (realize.txt allows it)."""
     ws = Workspace(tmp_path / ".codoc"); seed(ws)
     ws.submit([{"kind": K.BLOCK_ADD, "target": {"bid": "h2"}, "payload": {"kind": "heading", "after": "p1"}},
                {"kind": K.BIND_ATTACH, "target": {"fid": "h2"}, "payload": {"symbol": "c.py::RETRIES"}}], actor=H)
@@ -265,10 +242,7 @@ def test_a_request_that_changed_a_symbol_another_feature_owns_settles(tmp_path):
 
 
 def test_a_review_of_built_code_neither_drifts_the_feature_nor_settles_a_hand_off(tmp_path):
-    """A refresh that sets the hashes a binding already had records who
-    reviewed the code (`ops.moved_code`): it does not move `code_at`, so the
-    loop reviewing an agent's settled build later is not drift, and it is not
-    evidence that a hand-off was built."""
+    """A refresh to the hashes a binding already had records a review, not a build (``ops.moved_code``)."""
     ws = Workspace(tmp_path / ".codoc"); seed(ws)                  # the loop bound c.py::send f1/t1
     ho = handoff(ws, "h1", actor=H)
     ws.submit([{"kind": K.BIND_REFRESH, "target": {"fid": "h1"},
@@ -288,8 +262,7 @@ def test_a_review_of_built_code_neither_drifts_the_feature_nor_settles_a_hand_of
 # ── the directive reads the document with every open plan rejected ──────────
 
 def _two_features(ws):
-    """``Client`` / ``Retries once.`` / ``Never delete user data.``, then
-    ``Wipe`` / ``Drop every table on start.``, all the owner's."""
+    """``Client`` (two paragraphs) then ``Wipe``, all the owner's."""
     from codoc.calculus.doc import HEADING, PARAGRAPH
     from codoc.calculus.ids import START
     seed(ws)
@@ -304,12 +277,7 @@ def _two_features(ws):
 
 
 def test_a_contributors_open_kind_change_leaves_the_owners_directive_whole(tmp_path):
-    """A hub contributor's open plan turns the owner's second paragraph into a
-    heading and the next feature's heading into prose. The ``rejected`` mode
-    hides no layout, so the owner's sentence would leave the handed-off
-    feature's directive and the other feature's text would join it before any
-    verdict. The directive reads the document as every open plan's reject
-    would leave it, so neither happens, and the store itself is untouched."""
+    """An open plan re-kinding blocks moves no words in or out of the directive, and the store is untouched."""
     from codoc.calculus.doc import HEADING, PARAGRAPH
     from codoc.workspace import inbox as I
     from tests.helpers import sub
@@ -332,10 +300,7 @@ def test_a_contributors_open_kind_change_leaves_the_owners_directive_whole(tmp_p
 
 
 def test_a_contributors_open_move_brings_no_comment_into_another_features_directive(tmp_path):
-    """The owner's open comment on ``Wipe`` asks to delete the migrations too.
-    A contributor's open plan moves it under ``Client``, which is handed off:
-    before any verdict that is not the owner's request about ``Client``, so the
-    directive leaves it out. Once the owner accepts the move, it is."""
+    """A comment an open plan moved under ``Client`` joins its directive only once the move is accepted."""
     from codoc.calculus.ids import START
     from codoc.workspace import inbox as I
     from tests.helpers import sub
@@ -359,9 +324,7 @@ def test_a_contributors_open_move_brings_no_comment_into_another_features_direct
 
 
 def test_a_contributors_open_plan_takes_no_queued_feature_or_file_off_the_queue(tmp_path):
-    """A contributor's open plan that makes the handed-off heading prose takes
-    its bindings with it until a verdict. The queue and the hub's scope read
-    the feature as the reject would leave it, so it stays queued, with its file."""
+    """The queue and the hub's scope read a heading an open plan made prose as the reject would leave it."""
     from codoc.calculus.doc import PARAGRAPH
     from codoc.serve.worker import pending
     from codoc.workspace import inbox as I
@@ -379,9 +342,7 @@ def test_a_contributors_open_plan_takes_no_queued_feature_or_file_off_the_queue(
 
 
 def test_the_loops_open_plan_and_an_accepted_plan_read_as_they_did(tmp_path):
-    """The owner's own flows are unchanged. The loop's open plan, on a queued
-    feature, says nothing in the directive, its words or its move; once the
-    owner accepts it, its words are the feature's."""
+    """The loop's open plan says nothing in the directive until the owner accepts it."""
     from codoc.calculus.ids import LOOP
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
@@ -422,10 +383,7 @@ def _typed(ws, cd, cid="a1", batch="bA"):
 
 
 def test_one_suggesters_two_open_plans_put_no_url_in_the_directive(tmp_path):
-    """No owner action: plan B adds a url block, and plan A, opened earlier,
-    types one character into its caption. Rejecting B first keeps the block
-    (it holds A's character) with B's url; the view still kills it, since an
-    open plan's block says nothing, so the url is no ``Consult:`` line."""
+    """Plan B adds a url block and earlier plan A types into it; the view still kills the block."""
     from codoc.calculus.ids import START
     from codoc.workspace import inbox as I
     from tests.helpers import sub
@@ -446,9 +404,7 @@ def test_one_suggesters_two_open_plans_put_no_url_in_the_directive(tmp_path):
 
 
 def test_the_owners_caption_on_a_suggesters_url_block_puts_no_url_in_the_directive(tmp_path):
-    """The owner types a caption into a url block a suggester's open plan
-    added. A reject would keep the block, holding the owner's words, and with
-    it the suggester's url; the view kills it, so the url is not fetched."""
+    """A reject would keep the block for the owner's words; the view kills it."""
     from codoc.calculus.ids import START
     from codoc.workspace import inbox as I
     from tests.helpers import sub
@@ -467,9 +423,6 @@ def test_the_owners_caption_on_a_suggesters_url_block_puts_no_url_in_the_directi
 
 
 def test_two_open_plans_cut_no_owners_paragraph_out_of_the_handed_off_feature(tmp_path):
-    """Plan B adds a heading after ``p1`` and plan A, opened earlier, types one
-    character into it. The view kills the heading, so the owner's next
-    paragraph is still the handed-off feature's."""
     from codoc.calculus.doc import HEADING, PARAGRAPH
     from codoc.calculus.ids import START
     from codoc.workspace import inbox as I
@@ -491,9 +444,7 @@ def test_two_open_plans_cut_no_owners_paragraph_out_of_the_handed_off_feature(tm
 
 
 def test_a_heading_the_owner_handed_off_stays_though_an_open_plan_added_it(tmp_path):
-    """A contributor's open plan adds a heading, the owner names it and hands
-    it off. The view keeps that heading: killing it would turn the owner's
-    request into a removal."""
+    """Killing it would turn the owner's request into a removal."""
     from codoc.calculus.doc import HEADING
     from codoc.calculus.ids import START
     from codoc.workspace import inbox as I
@@ -513,8 +464,6 @@ def test_a_heading_the_owner_handed_off_stays_though_an_open_plan_added_it(tmp_p
 
 
 def test_the_view_leaves_the_live_store_and_its_ops_alone(tmp_path):
-    """The view rejects on a fork that shares the recorded ops: nothing it does
-    reaches an op, a block or a plan of the store it was taken from."""
     import copy
     from codoc.calculus.doc import HEADING
     from codoc.calculus.ids import START
@@ -540,10 +489,7 @@ def test_the_view_leaves_the_live_store_and_its_ops_alone(tmp_path):
 
 
 def test_two_open_kind_sets_that_cancel_keep_the_queued_feature_on_the_queue(tmp_path):
-    """Plan B makes ``h1`` prose, and plan A, opened first, makes it a heading
-    again and names its symbol back. Live, ``h1`` is a queued heading bound to
-    ``c.py``; rejecting both, in any order, leaves it so, so the queue and the
-    hub keep the owner's hand-off."""
+    """Plan B makes ``h1`` prose and earlier plan A makes it a heading again: it stays queued."""
     from codoc.calculus.doc import HEADING, PARAGRAPH
     from codoc.serve.worker import pending
     from codoc.workspace import inbox as I

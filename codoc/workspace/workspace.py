@@ -1,19 +1,7 @@
-"""``Workspace``: a ``.codoc`` directory opened as the applier (docs/concurrency.md).
+"""``Workspace``: a ``.codoc`` directory opened as the applier (docs/concurrency.md, Sessions and Replay).
 
-One process opens a workspace; it is the applier. Opening replays the logs
-(snapshot first, then every op outside the snapshot's frontier, in
-``(at, session, seq)`` order), advances the clock past everything replayed, and
-starts a new session log. ``follow_disk`` keeps the store a function of the
-logs on disk: when ``HEAD`` moved or git took the session file it starts a new
-session and rebuilds, and when any other log file changed it rebuilds. ``submit`` mints ids, stamps actors, applies, and appends
-to the session log; ``ingest`` runs the boundary diff and submits its ops as
-one batch under the machine gate. ``drain_inbox`` turns client submissions into
-ops and acks them by client id, each exactly once.
-
-Batches are not atomic: an op that conflicts is recorded and the rest of the
-batch still applies (the loop relies on this: a plan whose third paragraph
-fails to ingest keeps its first two). A caller that needs all-or-nothing checks
-its bodies before submitting.
+Batches are not atomic: a conflicting op is recorded and the rest still applies (a plan whose third
+paragraph fails to ingest keeps its first two). A caller that needs all-or-nothing checks first.
 """
 from __future__ import annotations
 
@@ -35,9 +23,8 @@ from codoc.workspace import log as L
 from codoc.workspace.clock import Clock
 from codoc.workspace.roles import SUGGEST, Roles, deleted_ops, is_comment_op, own_plan_words
 
-# The fraction of a block a machine may delete on the trunk before its write
-# becomes a plan; a person's prose is held tighter (docs/concurrency.md, The
-# machine gate).
+# The fraction of a block a machine may delete on the trunk before its write becomes a plan
+# (docs/concurrency.md, The machine gate).
 GATE_MACHINE = 0.5
 GATE_HUMAN = 0.15
 
@@ -48,14 +35,12 @@ class Workspace:
         self.codoc_dir = Path(codoc_dir)
         self.session = session or new_session_id()
         self.roles = roles or Roles.load(self.codoc_dir)
-        # The clock's node is the session id: unique per writer, and it names
-        # no machine in a tracked log.
+        # The clock's node is the session id: unique per writer, and it names no machine in a tracked log.
         self.clock = Clock(self.session)
         self.store = Store(policy=self.roles.policy)
         self.problems: list[L.LogProblem] = []
         self.torn: list[L.SessionFile] = []
-        # (actor, batch) → the plan this workspace opened for it: a
-        # contributor's trunk edit AND a machine write the gate demoted.
+        # (actor, batch) → the plan this workspace opened for a contributor's edit or a demoted machine write.
         self._opened_plans: dict[tuple[str, str], str] = {}
         self._inbox_offsets: dict[str, int] = I.read_offsets(self.codoc_dir)
         if not readonly:
@@ -64,25 +49,20 @@ class Workspace:
         self._logged: dict[str, dict[str, str]] = {}  # client → cid → first op id, as the logs record it
         self._answering: tuple[str, str] | None = None  # (client, cid) of the submission being applied
         self._sent_text: dict[str, str] = {}      # cid → the insert's text as the client counted it
-        # The HEAD (sha, branch) this session writes under, as the caller read
-        # it; None until a caller says (``follow_disk``).
-        self.head: tuple[str, str] | None = None
+        self.head: tuple[str, str] | None = None        # (sha, branch) this session writes under (follow_disk)
         self._loaded: dict[str, tuple[int, int]] = {}   # the other log files the store was built from
         self.rebuild()
         self.readonly = readonly
         self.seq = 0
-        # A read-only open (an MCP read, `codoc status`) replays the logs and
-        # writes nothing: no session file, and `submit` refuses.
+        # A read-only open (an MCP read, `codoc status`) writes nothing, and `submit` refuses.
         self.writer = None if readonly else L.SessionWriter(self.codoc_dir, self.session, self.clock.tick())
         if not readonly:
             self._answer_logged()
 
-    # ── replay ─────────────────────────────────────────────────────────────
     def rebuild(self) -> None:
-        """Fold every valid log on disk into a fresh store (I6). The log is the
-        truth: nothing replayed is refused, and the clock advances past it."""
-        # Taken before the files are read, so a write landing during the read
-        # is seen as a change at the next look.
+        """Replay every valid log on disk into a fresh store (I6): the snapshot, then every op outside its
+        frontier, as recorded."""
+        # Taken before the files are read, so a write landing during the read is seen at the next look.
         self._loaded = self._other_logs()
         self.store = Store(policy=self.roles.policy)
         self.problems = []
@@ -103,14 +83,11 @@ class Workspace:
         for s in snaps:
             self.problems.extend(s.problems)
         valid = [s for s in snaps if s.valid]
-        # With two folds (two clones each folded, and a merge brought both), the
-        # one whose frontier covers more ops is the state, a tie going to the
-        # later name, so every clone that merges the same files picks the same.
+        # Of two folds a merge brought, the one covering more is the state (a tie goes to the later name),
+        # so every clone that merges the same files picks the same.
         snap = max(valid, key=lambda s: (sum((s.header.get("frontier") or {}).values()), s.path.name), default=None)
         if len(snaps) > 1:
-            # The other fold's log is in `log/archive/`, which replay does not
-            # read; read it here, past the chosen frontier, rather than lose a
-            # feature with no message. Fold once, on one branch.
+            # The other fold's log is archived; replay it past the chosen frontier rather than lose its work.
             others = ", ".join(s.path.name for s in snaps if s is not snap)
             self.problems.append(L.LogProblem(str(snap.path if snap else snaps[-1].path), 1, (
                 f"{len(snaps)} snapshots: {others} was folded by another clone; "
@@ -123,26 +100,15 @@ class Workspace:
             exclude = snap.header.get("frontier") or {}
             for op in snap.ops:
                 self._replay_one(op)
-            # The folded ops ARE in this state, so the frontier has to say
-            # so. A frontier is a vector clock and a fold drops the folded
-            # sessions' entries from it; without this, everything a later
-            # watermark should cover reads as uncovered: a hand-off given
-            # after a fold would not carry the words the person removed
-            # before it, and `covered()` would call settled work in flight.
+            # The folded ops are in this state, so the frontier says so, or a later watermark would read
+            # settled work as uncovered.
             self.store.frontier = frontier_union(self.store.frontier, exclude)
         for op in L.replay_order(files, exclude):
             self._replay_one(op)
 
     def _replay_one(self, op: Op) -> None:
-        """Replay one recorded op, advancing the clock past it.
-        ``apply.replay_recorded`` is the rule, and says why.
-
-        An op whose record says it applied and which conflicts here is the one
-        thing replay cannot make true again: two clones forked, one accepted
-        the plan the other went on writing into, and the merge has to choose.
-        It chooses the earlier op, which is right, and says so, because the
-        loser's own log says those words landed and their tree will not have
-        them. `codoc rebuild` and the daemon both print `problems`."""
+        """Replay one recorded op (``apply.replay_recorded``), advancing the clock past it. An op recorded
+        as applied that conflicts here (two forks wrote into one plan) is reported in ``problems``."""
         self.clock.observe(op.at)
         got = replay_recorded(self.store, op)
         if op.conflict is None and got.conflict is not None:
@@ -150,7 +116,6 @@ class Workspace:
                 op.id, 0, f"{op.kind} by {op.actor} applied when it was written and "
                           f"conflicts on this merge ({got.conflict}); those words are not in this tree"))
 
-    # ── writing ────────────────────────────────────────────────────────────
     def _mint(self, kind: str, target: dict, payload: dict, *, actor: str, batch: str,
               plan: str | None = None, base: dict | None = None, caused_by: str | None = None) -> Op:
         self.seq += 1
@@ -159,10 +124,8 @@ class Workspace:
                   plan=plan, caused_by=caused_by)
 
     def _apply(self, op: Op, *, answers: bool = True) -> Op:
-        """Apply and log one op. While a client submission is being applied
-        its ops are logged naming it, except those the applier writes on its
-        own account (``answers=False``): opening the plan a write rides in,
-        and taking back a plan nothing landed under."""
+        """Apply and log one op, naming the submission being applied unless the applier writes it on its
+        own account (``answers=False``)."""
         if self.writer is None:
             raise RuntimeError("read-only workspace: submit through daemon.client")
         apply(self.store, op)
@@ -171,9 +134,8 @@ class Workspace:
 
     def submit(self, bodies: list[dict], *, actor: str, batch: str | None = None, plan: str | None = None,
                base: dict | None = None, caused_by: str | None = None) -> list[Op]:
-        """Mint, apply and log a batch of op bodies ``{kind, target, payload}``
-        (see the module note on atomicity). An anchor ``["$ins", i, k]`` names
-        the k-th character of the i-th ``text.insert`` in ``bodies``."""
+        """Mint, apply and log op bodies ``{kind, target, payload}``. An anchor ``["$ins", i, k]`` names the
+        k-th character of the i-th ``text.insert`` in ``bodies``."""
         batch = batch or new_batch_id()
         out: list[Op] = []
         insert_ids: list[str] = []
@@ -195,17 +157,13 @@ class Workspace:
                       "payload": {"kind": kind, "target": target, "note": note}}], actor=actor, batch=pid)
         return pid
 
-    # ── ingest ─────────────────────────────────────────────────────────────
     def plan_ingest(self, bid: str, path: str, *, base_text: str, new_md: str, actor: str,
                     trunk: bool = True, plan: str | None = None) -> Ingest:
-        """The boundary diff, computed and not applied: what ``new_md`` would do
-        to the field. ``trunk`` says the ops will land on the trunk, where a
-        machine may not drop a person's mark; under a plan the person decides.
+        """The boundary diff, not applied. ``trunk``: a machine may not drop a person's mark there.
 
-        A field holding words that an open plan other than ``plan`` inserted
-        is refused (``open_plan``). A writer is shown the text without them
-        (the ``rejected`` read mode), so its diff would delete them. A plan's
-        marks leave the shown text as it is and do not count."""
+        A field holding another open plan's inserted words is refused (``open_plan``): the writer was shown
+        the text without them, so its diff would delete them.
+        """
         block = self.store.blocks.get(bid)
         if block is None:
             return Ingest(refused="no_block")
@@ -221,9 +179,8 @@ class Workspace:
 
     def commit_ingest(self, res: Ingest, *, actor: str, plan: str | None = None, batch: str | None = None,
                       base: dict | None = None, caused_by: str | None = None) -> list[Op]:
-        """Mint and apply a computed ingest as one batch, under ``plan`` if
-        given (its deletes become ``suggest_del`` marks). Every op records the
-        frontier the diff ran at as ``base``."""
+        """Apply a computed ingest as one batch, under ``plan`` if given (deletes become ``suggest_del``),
+        with the frontier the diff ran at as ``base``."""
         if res.refused:
             return []
         bodies = as_plan_bodies(res.bodies, plan) if plan else res.bodies
@@ -233,24 +190,12 @@ class Workspace:
     def ingest(self, bid: str, path: str, *, base_text: str, new_md: str, actor: str, base: dict | None = None,
                plan: str | None = None, caused_by: str | None = None, batch: str | None = None,
                derived: bool = False) -> tuple[Ingest, list[Op]]:
-        """``plan_ingest`` then ``commit_ingest``, on the trunk or under ``plan``.
+        """``plan_ingest`` then ``commit_ingest``. A machine write the gate refuses (``_must_propose``)
+        becomes a plan of that actor's.
 
-        A machine writing one field on its own is gated here
-        (``_must_propose``, docs/concurrency.md, The machine gate): a write
-        the trunk refuses because it would drop a mark a person placed, one
-        that deletes more of the block than its gate allows, or any write to a
-        feature with pending intent becomes a plan of that actor's. The
-        document wins and the person decides. A repair of several blocks goes
-        through ``amend``, which asks the same gate per block and opens one
-        plan for all of it.
-
-        ``derived`` says this content was READ OFF THE CODE rather than
-        authored: the lift pass's re-derived diagram, and nothing else. The
-        gate exists to keep a machine from overwriting words somebody meant,
-        and a derived field holds none: it is attribution, like a binding
-        refresh. Gating it would turn every large code change into a plan
-        to redraw the diagram, which is when the diagram most needs to follow
-        the code."""
+        ``derived`` content was read off the code (the lift's diagram) and holds no words anyone meant, so
+        it is not gated.
+        """
         res = self.plan_ingest(bid, path, base_text=base_text, new_md=new_md, actor=actor, trunk=plan is None,
                                plan=plan)
         opened = None
@@ -271,25 +216,14 @@ class Workspace:
     def amend(self, fid: str, *, rewrites: list[tuple], bodies: list[dict] = (), strikes: list[str] = (),
               actor: str, note: str = "", caused_by: str | None = None, batch: str | None = None,
               structural: bool = False, whole: bool = False, join: str | None = None) -> "Amended":
-        """A machine's repair of one feature, decided once for all of it.
+        """A machine's repair of one feature, decided once: on the trunk only when it is all rewording of
+        a feature with no pending intent that passes ``_must_propose``, otherwise one plan.
 
-        ``rewrites`` are ``(bid, path, new_md, base_text | None)``: new text
-        for existing fields (``base_text`` is what the writer read; None means
-        the current text). ``bodies`` add or re-kind blocks; ``strikes`` are
-        blocks proposed for removal. The whole amend lands on the trunk only
-        when it is all rewording, the feature has no pending intent, and every
-        rewording passes ``_must_propose``; otherwise it is one plan, so one
-        repair gets one verdict. A rewrite ``plan_ingest`` refuses is left
-        out and reported; with ``whole``, nothing lands when one is refused.
-        ``join`` is an open plan of the actor's on this feature: the plan, when
-        one is needed, is that one, and a field holding its words is rewritten
-        under it.
-
-        Everything the amend writes is one batch, so it reads as one change: a
-        plan it opens is its batch, otherwise ``batch`` (the caller's, such as
-        a reflect pass's) or a new one. A joined plan's new words are a change
-        of their own, written later than the plan's first, so they are not
-        filed under the plan's batch."""
+        ``rewrites`` are ``(bid, path, new_md, base_text | None)`` (None: the current text); ``bodies`` add
+        or re-kind blocks; ``strikes`` propose removing blocks. A refused rewrite is reported, and with
+        ``whole`` nothing lands. ``join`` is the actor's open plan to use when a plan is needed. Everything
+        lands as one batch.
+        """
         out = Amended()
         store = self.store
         held = fid in store.blocks and phase(store, fid) in HELD
@@ -297,9 +231,8 @@ class Workspace:
         base = dict(store.frontier)
         computed: list[Ingest] = []
         for bid, path, new_md, base_text in rewrites:
-            block = store.blocks.get(bid)
             if base_text is None:
-                base_text = block.text(path).live_text() if block is not None and path in block.layout.text else ""
+                base_text = self._live_text(bid, path)
             ing = self.plan_ingest(bid, path, base_text=base_text, new_md=new_md, actor=actor, trunk=not need_plan)
             if join and ing.refused == "open_plan":
                 need_plan = True
@@ -332,15 +265,11 @@ class Workspace:
     def propose(self, *, actor: str, kind: str, target: str | None, note: str, build: bool = False,
                 bodies: list[dict] = (), rewrites: list[tuple] = (), strikes: list[str] = (),
                 caused_by: str | None = None, pid: str | None = None) -> "Amended":
-        """A machine's plan, decided whole: one plan holding ``bodies``,
-        the ``rewrites`` ``(bid, path, new_md, base_text | None)`` and the
-        ``strikes``. When nothing lands under it the plan is taken back, so the
-        person is never asked to accept nothing; a delete plan stays, since
-        accepting it is the deletion. ``out.plan`` is None when no plan stands."""
+        """A machine's plan holding ``bodies``, ``rewrites`` and ``strikes``, taken back when nothing lands
+        under it (a delete plan stays: accepting it is the deletion). ``out.plan`` is None when none stands."""
         out = Amended()
         pid = pid or new_plan_id()
-        # What can fail on a malformed submission fails here, before anything
-        # lands: a plan is decided whole, and a plan half written would stay.
+        # Fail a malformed submission before anything lands: a half-written plan would stay.
         if any(not isinstance(md, str) or not (base is None or isinstance(base, str)) for _, _, md, base in rewrites):
             raise TypeError("a rewrite's new_md and base_text are strings")
         struck = strike_bodies(self.store, list(strikes), pid) if strikes else []
@@ -355,9 +284,8 @@ class Workspace:
             if bodies:
                 landed += self.submit(list(bodies), actor=actor, plan=pid, batch=pid, caused_by=caused_by)
             for bid, path, new_md, base_text in rewrites:
-                block = self.store.blocks.get(bid)
                 if base_text is None:
-                    base_text = block.text(path).live_text() if block is not None and path in block.layout.text else ""
+                    base_text = self._live_text(bid, path)
                 res, ops = self.ingest(bid, path, base_text=base_text, new_md=new_md, actor=actor, plan=pid,
                                        batch=pid, caused_by=caused_by)
                 if res.refused:
@@ -366,8 +294,6 @@ class Workspace:
             if struck:
                 landed += self.submit(struck, actor=actor, plan=pid, batch=pid, caused_by=caused_by)
         finally:
-            # Whatever stopped it, a plan nothing landed under is taken back;
-            # a delete plan stays, since accepting it is the deletion.
             if kind != "delete":
                 self._withdraw_if_empty(pid)
         out.refused += [(o.target.get("bid", ""), o.conflict) for o in landed if o.conflict]
@@ -377,11 +303,12 @@ class Workspace:
             out.ops = [opened] + [o for o in landed if not o.conflict]
         return out
 
+    def _live_text(self, bid: str, path: str) -> str:
+        block = self.store.blocks.get(bid)
+        return block.text(path).live_text() if block is not None and path in block.layout.text else ""
+
     def _must_propose(self, bid: str, actor: str, res: Ingest) -> str | None:
-        """Why this machine write may not land on the trunk, or None: the
-        machine gate, asked by ``ingest`` for one field and by ``amend`` for
-        each field of a repair. A translation replaces every word, so whose
-        words they were decides it, not the fraction deleted."""
+        """Why this machine write may not land on the trunk, or None (docs/concurrency.md, The machine gate)."""
         if actor_kind(actor) not in MACHINE_KINDS:
             return None
         if res.refused:
@@ -392,37 +319,20 @@ class Workspace:
         if fid and phase(self.store, fid) in HELD:
             return "the document has pending intent"
         human = block_written_by(self.store, bid) == "human"
-        if actor_kind(actor) == "translator":
+        if actor_kind(actor) == "translator":       # replaces every word: whose words they were decides
             return "a translation of a person's words" if human else None
         return "a larger repair" if res.deleted_fraction > (GATE_HUMAN if human else GATE_MACHINE) else None
 
-    # ── clients ────────────────────────────────────────────────────────────
     def drain_inbox(self, identity=I.actor_for) -> list[Op]:
-        """Apply every new submission from every client, each exactly once.
-        ``identity`` maps a client name and this workspace's directory to the
-        actor the applier stamps (a callable), or a client name to it (a
-        dict); a client with no actor is not read (a file nobody vouches for
-        writes nothing).
-
-        Submissions apply in the order they were appended: each line carries
-        the wall-clock time of its append (``at``), every client of a checkout
-        appends on this machine, and the clients' lines are merged by it, each
-        file keeping its own order. Only whole lines are consumed; a malformed
-        one is acked with an error so the client learns. A submission the logs
-        already record (the applier stopped between logging its ops and
-        writing its ack) is acked from the log and not applied again.
-
-        A client cannot know the op ids of characters it typed a moment ago and
-        has not yet seen acked, so an anchor may name them provisionally as
-        ``["$cid", "<client id>", k]``: the k-th character of the insert that
-        submission minted. The drain resolves those against every ack it has
-        given that client, so a chain of typing survives a drain boundary the
-        client did not choose. No line can block the next: a submission that
-        raises is acked with the error and left behind."""
+        """Apply every new submission from every client exactly once, in append order (``at``; every
+        client appends on this machine), and ack each. ``identity(client, codoc_dir)`` names the actor; a
+        client with none is not read. A submission the logs already record is acked from the log, not
+        applied again. A submission that raises is acked with the error, so no line blocks the next.
+        """
         queues = []
         offsets = dict(self._inbox_offsets)
         for client in I.clients(self.codoc_dir):
-            actor = identity(client, self.codoc_dir) if callable(identity) else identity.get(client)
+            actor = identity(client, self.codoc_dir)
             if actor is None:
                 continue
             lines = I.read_inbox(self.codoc_dir, client, offsets.get(client, 0))
@@ -451,10 +361,8 @@ class Workspace:
         return out
 
     def _answered(self, client: str, cid: str) -> bool:
-        """Whether submission ``cid`` of ``client`` has its answer: it was
-        acked, or the logs record its ops (the applier stopped between logging
-        them and writing the ack), in which case it is acked now from the log.
-        Either way it is not applied again."""
+        """Whether ``cid`` was acked, or its ops are logged (the applier stopped before the ack), in which
+        case it is acked now from the log."""
         acked = self._acked.setdefault(client, {})
         if cid in acked:
             return True
@@ -466,23 +374,16 @@ class Workspace:
         return True
 
     def _answer_logged(self) -> None:
-        """Answer every undrained submission the logs already record, when a
-        writing workspace opens: before a fold archives the file that records
-        it, and before a drain could apply it twice."""
+        """Ack every undrained submission the logs already record, before a fold archives that log or a
+        drain applies it twice."""
         for client in self._logged:
             for line in I.read_inbox(self.codoc_dir, client, self._inbox_offsets.get(client, 0)):
                 if line.sub is not None:
                     self._answered(client, line.sub.cid)
 
     def apply_submissions(self, subs: list[tuple[str, str, I.Submission]], on_applied=None) -> list["Applied"]:
-        """Apply ``(client, actor, submission)`` triples in order
-        (``apply_submission``), then take back every plan this workspace
-        opened for them that nothing landed under: the person would be asked
-        for a verdict on nothing. A plan the client opened itself (a
-        ``plan.open`` submission) is its own, and its ops may come in a later
-        call. The daemon's drain and a daemonless writer (``daemon.client``)
-        both come through here. ``on_applied(client, sub, applied)`` runs
-        after each one, before the next: the drain acks there."""
+        """Apply ``(client, actor, submission)`` triples in order, then take back every plan this workspace
+        opened for them that nothing landed under. ``on_applied(client, sub, applied)`` runs after each."""
         before = set(self.store.plans)
         out = []
         for client, actor, s in subs:
@@ -495,8 +396,7 @@ class Workspace:
         return out
 
     def _withdraw_if_empty(self, pid: str | None) -> None:
-        """Take back a plan this workspace opened that nothing landed under: the
-        editor would offer a verdict on nothing."""
+        """Take back an open plan nothing landed under, so nobody is asked for a verdict on nothing."""
         plan = self.store.open_plans.get(pid or "")
         if plan is None or plan.ops:
             return
@@ -504,15 +404,8 @@ class Workspace:
         self._opened_plans = {k: v for k, v in self._opened_plans.items() if v != plan.id}
 
     def _as_strike(self, actor: str, s: I.Submission) -> I.Submission:
-        """A suggester's Backspace, as a strike in their plan. A plan never
-        kills, so a contributor's ``text.delete`` becomes the plan's
-        ``suggest_del`` over the characters it names, unless they are all
-        words the contributor's own open plan put there, which are theirs to
-        take back. A ``segments`` delete names its characters exactly, and the
-        mark records exactly those (``chars``), so a word another actor typed
-        between them is not struck. A delete inside a comment is not one: the
-        comment is written on the trunk, and the policy decides whose words
-        it may take."""
+        """A suggester's ``text.delete`` as a ``suggest_del`` in their plan, since a plan never kills; not
+        for their own plan's words, which are theirs to take back, or inside a comment, which is trunk."""
         if s.kind != K.TEXT_DELETE or s.plan or self.roles.role(actor) != SUGGEST \
                 or is_comment_op(self.store, s.kind, s.target, s.payload):
             return s
@@ -530,9 +423,8 @@ class Workspace:
                             batch=s.batch, plan=s.plan, base=s.base, caused_by=s.caused_by)
 
     def _strike_segments(self, target: dict, segments) -> dict | None:
-        """A ``suggest_del`` payload over exactly the live characters ``segments``
-        names: from the first to the last in sequence order, with ``chars``
-        listing them, so accepting kills those and nothing between them."""
+        """A ``suggest_del`` over exactly the live characters ``segments`` names, listed in ``chars`` so a
+        word typed between them since is not struck."""
         try:
             chars = [(str(op), int(k0) + i) for op, k0, n in segments for i in range(int(n))]
             block, path = self.store.locate_char(chars[0], (str(target.get("bid") or ""), str(target.get("path") or "text")))
@@ -547,19 +439,15 @@ class Workspace:
                 "start": list(live[0]), "end": list(live[-1]), "on": True}
 
     def _plan_for(self, actor: str, batch: str, bid: str, note: str) -> str | None:
-        """The plan this actor's writes ride in, opened on demand. One per edit,
-        not one per batch: the editor flushes every 350 ms, so a contributor
-        typing a sentence would otherwise leave the maintainer four plans to
-        answer. An open plan of theirs on the same block is that edit."""
+        """The plan this actor's writes ride in, opened on demand. An open edit plan of theirs on the same
+        block is reused: the editor flushes every 350 ms, and a plan per flush is a verdict per flush."""
         key = (actor, batch)
         pid = self._opened_plans.get(key)
         plan = self.store.plans.get(pid or "")
         if plan is not None and plan.status == "open":
             return pid
         if bid:
-            # An `edit` plan only: a plan to delete or move this feature is
-            # a different question, and filing a repair under it means accepting
-            # the deletion accepts the repair and rejecting it drops it.
+            # An `edit` plan only: a repair filed under a delete plan would share its verdict.
             for p in reversed(list(self.store.open_plans.values())):
                 if p.actor == actor and p.target == bid and p.kind == "edit":
                     self._opened_plans[key] = p.id
@@ -574,12 +462,8 @@ class Workspace:
         return pid
 
     def _suggester_plan(self, actor: str, kind: str, target: dict, payload: dict, batch: str) -> str | None:
-        """The plan a contributor's trunk edit rides in: a suggester's
-        untagged edit is applied as a plan of that actor. The applier opens it,
-        because the browser has no way to know it needs one, and one per
-        submitted batch, because a plan per keystroke would be a verdict per
-        keystroke. A comment needs none; anything the calculus
-        cannot carry under a plan is left untagged for the policy to refuse."""
+        """The plan a suggester's untagged edit rides in, which the browser cannot know it needs. A comment
+        needs none; what cannot be planned is left untagged for the policy to refuse."""
         if self.roles.role(actor) != SUGGEST or kind not in K.PLANNABLE:
             return None
         if is_comment_op(self.store, kind, target, payload):
@@ -587,12 +471,8 @@ class Workspace:
         return self._plan_for(actor, batch, str(target.get("bid") or target.get("into") or ""), "suggested from the hub")
 
     def apply_submission(self, client: str, actor: str, s: I.Submission) -> "Applied":
-        """Apply one client submission as ``actor``: what a client may assert,
-        how a suggester's edit becomes a plan, and what an amend or an ingest
-        answers are decided here and nowhere else. Total: a submission that
-        raises is refused with the error. Its ops are logged naming it,
-        ``sub: [client, cid]`` (``_apply``), and the first is remembered under
-        the client id, so a later ``["$cid", cid, k]`` anchor resolves."""
+        """Apply one client submission as ``actor``; total, so one that raises is refused with the error.
+        Its first op is remembered under the client id, so a later ``["$cid", cid, k]`` anchor resolves."""
         acked = self._acked.setdefault(client, {})
         self._answering = (client, s.cid)
         try:
@@ -609,23 +489,17 @@ class Workspace:
     def _apply_one(self, actor: str, s: I.Submission, acked: dict[str, str]) -> "Applied":
         first = self.store.batch_first.get(s.batch) if s.batch else None
         if first is not None and self.store.ops[first].actor != actor:
-            # Another actor's batch: an undo of it sends the inverse of every op
-            # in it as the undoer, so a batch id read from history.json must not
-            # put this actor's op there.
+            # An undo of a batch inverts every op in it, so nobody's op joins another actor's batch.
             s = replace(s, batch="")
         batch = s.batch or new_batch_id()
         if s.caused_by and actor_kind(actor) not in MACHINE_KINDS:
-            # `caused_by` says "this op is what that hand-off produced" and the
-            # provenance card and `settle` read it. A person's client does not
-            # get to assert it about itself.
+            # `settle` reads `caused_by` as "what that hand-off produced"; only a machine may assert it.
             s = replace(s, caused_by=None)
         s = replace(s, payload=I.client_payload(self.store, s.kind, s.payload, actor, s.target))
         if s.kind == "amend":
-            # The amend decides its own plan, so no suggester plan is opened for it.
             p = s.payload
             done = self.amend(str(s.target.get("fid") or ""), actor=actor, note=str(p.get("note") or ""), caused_by=s.caused_by,
-                              rewrites=[(r["bid"], r.get("path", "text"), r["new_md"], r.get("base_text"))
-                                        for r in p.get("rewrites") or []],
+                              rewrites=_rewrites(p),
                               bodies=p.get("bodies") or [], strikes=p.get("strikes") or [],
                               structural=bool(p.get("structural")))
             return Applied(done.ops, "; ".join(f"{b}: {why}" for b, why in done.refused) or None,
@@ -635,22 +509,17 @@ class Workspace:
             done = self.propose(actor=actor, kind=str(p.get("kind") or "edit"), target=p.get("target"), pid=s.target.get("pid"),
                                 note=str(p.get("note") or ""), build=bool(p.get("build")), caused_by=s.caused_by,
                                 bodies=p.get("bodies") or [], strikes=p.get("strikes") or [],
-                                rewrites=[(r["bid"], r.get("path", "text"), r["new_md"], r.get("base_text"))
-                                          for r in p.get("rewrites") or []])
+                                rewrites=_rewrites(p))
             return Applied(done.ops, "; ".join(f"{b}: {why}" if b else why for b, why in done.refused) or None,
                            f"plan:{done.plan}" if done.plan else "unchanged")
         if s.kind != "ingest":
-            # Resolve first: `_as_strike` asks which plan minted the
-            # characters a range names, and a `$cid` ref answers nothing. The
-            # editor batches a flush, so an insert and the Backspace over it
-            # arrive together exactly when somebody corrects a typo.
+            # Resolve first: `_as_strike` asks who minted the range, and a typo corrected within one flush
+            # arrives as an insert plus a delete naming it by `$cid`.
             s = replace(s, payload=I.resolve_provisional(s.payload, acked, self._sent_text))
         s = self._as_strike(actor, s)
         plan = s.plan or self._suggester_plan(actor, s.kind if s.kind != "ingest" else K.TEXT_INSERT,
                                               s.target, s.payload, batch)
         if s.kind == "ingest":
-            # A whole-text write from another process: the boundary diff runs
-            # here, in the applier. The ack names the first op.
             res, ops = self.ingest(s.target["bid"], s.target.get("path", "text"), base_text=s.payload["base_text"],
                                    new_md=s.payload["new_md"], actor=actor, plan=plan, caused_by=s.caused_by,
                                    batch=s.batch or None)
@@ -661,20 +530,14 @@ class Workspace:
             self._sent_text[s.cid] = s.payload["text"]
         return Applied([op])
 
-    # ── sessions ───────────────────────────────────────────────────────────
     def _sync(self) -> None:
         if self.writer is not None:
             self.writer.sync()
 
     def follow_disk(self, sha: str, branch: str) -> bool:
-        """Before applying anything, make the store the one the logs on disk
-        describe (I6). When ``HEAD`` moved since the last call (a commit, a
-        checkout, a pull: its sha or its branch) or the session file is not the
-        one the writer appends to (``git stash -u``, ``git clean``, a discard),
-        start a new session and rebuild: a session file is never appended to
-        after a commit may have recorded it. Otherwise rebuild when another log
-        file changed (``catch_up``). The first call records ``HEAD``. Returns
-        whether it rebuilt."""
+        """Make the store the one the logs on disk describe (I6); whether it rebuilt. When ``HEAD`` moved or
+        git took the session file, start a new session: a file a commit may have recorded is never appended
+        to again."""
         moved = self.head is not None and self.head != (sha, branch)
         self.head = (sha, branch)
         if moved or (self.writer is not None and not self.writer.intact()):
@@ -684,30 +547,26 @@ class Workspace:
         return self.catch_up()
 
     def catch_up(self) -> bool:
-        """Rebuild when a log file other than this session's appeared, vanished
-        or changed since the store was built: another writer applied, or git
-        brought or took a file without moving ``HEAD`` (``git stash pop``).
-        Returns whether it rebuilt."""
+        """Rebuild when another log file appeared, vanished or changed (another writer, ``git stash pop``)."""
         if self._other_logs() == self._loaded:
             return False
         self.rebuild()
         return True
 
     def _other_logs(self) -> dict[str, tuple[int, int]]:
-        """Every log file but this session's own, by size and modification time."""
+        """Every log file but this session's own, by size and mtime."""
         mine = f"{self.session}.jsonl"
         out = {}
         for p in L.log_dir(self.codoc_dir).glob("*.jsonl"):
             try:
                 st = p.stat()
             except OSError:
-                continue                # removed between the listing and the stat
+                continue
             if p.name != mine:
                 out[p.name] = (st.st_size, st.st_mtime_ns)
         return out
 
     def rotate_session(self) -> str:
-        """Close the current session log and open a new one."""
         if self.writer is None:
             return self.session
         self.writer.close()
@@ -721,6 +580,11 @@ class Workspace:
             self.writer.close()
 
 
+def _rewrites(payload: dict) -> list[tuple]:
+    """A submission's ``rewrites`` as ``(bid, path, new_md, base_text | None)``."""
+    return [(r["bid"], r.get("path", "text"), r["new_md"], r.get("base_text")) for r in payload.get("rewrites") or []]
+
+
 @dataclass
 class Amended:
     plan: str | None = None                                       # the plan it opened, when it did
@@ -730,10 +594,8 @@ class Amended:
 
 @dataclass
 class Applied:
-    """What one client submission became: the ops it minted, why it was
-    refused in whole or in part (or the first op's conflict), and an outcome
-    that is not a refusal (``plan:<id>``, ``trunk``, ``unchanged``). The ack
-    carries all three."""
+    """What one submission became, as the ack carries it: its ops, why it was refused in whole or part,
+    and an outcome that is not a refusal (``plan:<id>``, ``trunk``, ``unchanged``)."""
     ops: list[Op] = field(default_factory=list)
     conflict: str | None = None
     status: str | None = None

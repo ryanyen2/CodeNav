@@ -5,9 +5,8 @@ from codoc.calculus import ops as K
 from codoc.calculus.apply import apply
 from codoc.calculus.derive import description, title
 from codoc.calculus.doc import BULLET, NUMBERED, PARAGRAPH, TABLE
-from codoc.calculus.ingest import ingest, resolve_pending_refs
+from codoc.calculus.ingest import ingest, resolve_pending_refs, strike_bodies
 from codoc.calculus.store import Store
-from codoc.calculus.ingest import strike_bodies
 from codoc.loops.edits import Change, Compiler, validate
 from tests.helpers import Mint, import_markdown
 
@@ -66,9 +65,7 @@ def test_add_node_writes_the_description_as_blocks_and_binds_the_code():
 
 
 def test_a_reply_can_nest_under_a_node_it_just_created_without_applying_first():
-    """An MCP caller compiles a whole reply against a read-only store and
-    submits at the end, so placement cannot depend on the store having the
-    earlier nodes."""
+    """The MCP path compiles a whole reply against a read-only store and submits at the end."""
     s, m = Store(), Mint()
     c = Compiler(s)
     replies = [
@@ -86,8 +83,7 @@ def test_a_reply_can_nest_under_a_node_it_just_created_without_applying_first():
 
 
 def test_a_child_compiled_after_a_sibling_lands_before_that_sibling():
-    """[A, B, A1 under A, C], all compiled before any is applied (the MCP
-    path), lands as A, A1, B, C."""
+    """[A, B, A1 under A, C], all compiled before any is applied, lands as A, A1, B, C."""
     s, m = Store(), Mint()
     c = Compiler(s)
     changes = [c.compile(r) for r in (
@@ -101,9 +97,7 @@ def test_a_child_compiled_after_a_sibling_lands_before_that_sibling():
 
 
 def test_list_levels_in_an_amend_are_read_from_the_indentation_shown():
-    """A block is shown with its absolute indentation. Writing a new item with
-    the same indentation as a level-2 item makes a level-2 sibling; changing an
-    existing item's indentation changes its level."""
+    """A block is shown with its absolute indentation, so indentation sets a new or existing item's level."""
     s, m = Store(), Mint()
     ch = Compiler(s).compile({"kind": "add_node", "title": "Retry", "description": "- top\n    - nested"})
     land(s, m, ch)
@@ -115,8 +109,7 @@ def test_list_levels_in_an_amend_are_read_from_the_indentation_shown():
 
 
 def test_moves_and_adds_land_the_same_compiled_together_or_one_by_one():
-    """A node is placed under its parent when its op applies, so a move
-    earlier in the reply cannot leave a later add with a stale place or level."""
+    """A node is placed when its op applies, so an earlier move cannot leave a later add a stale place."""
     tree = "# E {#b-00000000000e}\n\nE.\n\n# F {#b-00000000000f}\n\nF.\n\n# X {#b-0000000000aa}\n\nX.\n"
     cases = [
         ([{"kind": "move_node", "feature_id": "b-00000000000f", "parent_id": "b-00000000000e"},
@@ -148,8 +141,6 @@ def test_a_dash_line_inside_a_code_block_is_not_an_item():
 
 
 def test_moves_under_a_new_theme_keep_their_order():
-    """The organize pass adds a theme, then moves features under it in the
-    order it lists them."""
     s, m = Store(), Mint()
     c = Compiler(s)
     a, b = (c.compile({"kind": "add_node", "title": t, "description": "x."}) for t in ("Alpha", "Beta"))
@@ -209,8 +200,7 @@ def test_amend_that_only_rewords_is_not_structural():
 
 
 def test_a_new_block_that_follows_no_named_block_goes_at_the_end_of_the_body():
-    """A new block lands after the block the entry before it names, else at
-    the end of the feature's own body, never above its lead sentence."""
+    """Never above the lead sentence, nor in a child's body."""
     s, m, fid, (para, b1, b2, table) = _seeded()
     child = Compiler(s).compile({"kind": "add_node", "parent_id": fid, "title": "Child", "description": "C."})
     land(s, m, child)
@@ -267,9 +257,7 @@ def test_validate_names_the_fault():
 
 
 def test_a_note_hangs_in_the_margin_asks_for_nothing_and_is_not_repeated():
-    """Detail the prose leaves to the code goes in a note on its block: a
-    comment thread of scope `note`, which changes no word of the description,
-    is shown to the next pass, and puts no line in a hand-off."""
+    """A ``scope: note`` thread changes no word of the description and is shown to the next pass."""
     from codoc.kinds.builtins import comment_lower
     from codoc.loops.context import feature_entry, notes
     s, m, fid, (para, b1, *_rest) = _seeded()

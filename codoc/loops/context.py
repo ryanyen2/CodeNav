@@ -1,14 +1,5 @@
-"""Relevance selection for an LLM pass or an agent read.
-
-Seeds are the features bound in the touched files (plus any changed symbols),
-expanded one hop along the code graph, plus each feature's parent and
-children. Features with queued work and no bindings (planned) are always in
-scope, so a fresh chunk that fulfils an accepted plan is attached to it rather
-than duplicated beside it.
-
-Every feature entry is block-keyed: its description is a list of
-``{id, text}`` blocks, so an amend names the block it changes.
-"""
+"""What an LLM pass or an agent read is shown: the relevant subtree, every title, a graph sketch.
+Planned features (queued, unbound) are always in scope, so new code fulfilling a plan attaches to it."""
 from __future__ import annotations
 
 from codoc.calculus import block_md
@@ -18,16 +9,13 @@ from codoc.calculus.store import Store
 from codoc.calculus.text import COMMENT
 from codoc.index.graph import Graph
 
-RECENT_OPS = 5      # the latest ops on the seed features a pass is shown
+RECENT_OPS = 5
 _ID_KEYS = frozenset({"id", "parent_id", "feature_id", "current_feature_id"})
 
 
 def aliases(store: Store, subtree: list[dict] = ()) -> dict[str, str]:
-    """Short names for the ids a model pass is shown, which it copies back
-    intact where a twelve-digit block id returns with a digit changed:
-    ``f<n>`` for the n-th feature in document order, and ``f<n>.<k>`` for the
-    k-th block of a ``subtree`` entry's description. The MCP tools show real
-    ids: an agent copies them out of a tool result, not out of a prompt."""
+    """``f<n>`` per feature and ``f<n>.<k>`` per block of a ``subtree`` entry: a model copies these
+    back intact, where a twelve-digit id returns with a digit changed."""
     names = {h.id: f"f{i}" for i, h in enumerate(store.headings(), 1)}
     for entry in subtree:
         for k, b in enumerate(entry.get("blocks", []), 1):
@@ -36,9 +24,7 @@ def aliases(store: Store, subtree: list[dict] = ()) -> dict[str, str]:
 
 
 def renamed(obj, names: dict[str, str]):
-    """JSON-ready ``obj`` with each id under an id key (``id``, ``parent_id``,
-    ``feature_id``, ``current_feature_id``) replaced by its entry in ``names``.
-    An id ``names`` lacks is kept as it is."""
+    """``obj`` with each value under an id key replaced by its entry in ``names``, if any."""
     if isinstance(obj, list):
         return [renamed(x, names) for x in obj]
     if isinstance(obj, dict):
@@ -53,12 +39,8 @@ def owner_of(store: Store, symbol: str) -> str | None:
 
 
 def written_by(store: Store, fid: str) -> str:
-    """``human`` when a person wrote any word of the feature's prose, else the
-    newest machine actor. Feeds the prompt's ``written_by``; the amend gate
-    and translate's plan-or-trunk choice are per block (``Workspace.amend``). A
-    block out of the reading flow (a margin comment) is a request about the
-    prose, not the prose: a person's note on a loop-written feature does not
-    make the feature theirs."""
+    """``human`` when a person wrote any word of the feature's in-flow prose, else the newest machine
+    actor. A margin comment is about the prose, not the prose, so it does not count."""
     authors = [block_written_by(store, b.id) for b in store.body(fid) if b.layout.flow]
     if "human" in authors:
         return "human"
@@ -66,18 +48,14 @@ def written_by(store: Store, fid: str) -> str:
 
 
 def notes(store: Store, fid: str) -> list[dict]:
-    """The open margin notes on the feature's blocks, as ``[{id, text}]``:
-    ``id`` the block a note is on, ``text`` its words."""
+    """The feature's open margin notes as ``[{id: the block it is on, text}]``."""
     return [{"id": str(b.content.get("anchor") or ""), "text": field_text(b, "body", "live", store).strip()}
             for b in store.body(fid)
             if b.kind == COMMENT and b.content.get("scope") == "note" and b.content.get("status") != "resolved"]
 
 
 def description_blocks(store: Store, fid: str, kinds: frozenset = PROSE | SOURCE, *, mode: str = "rejected") -> list[dict]:
-    """The feature's description as ``[{id, text}]``, one entry per block, in
-    a read mode (``rejected``; the reflect pass reads ``loop``). ``text`` is
-    that block alone as Markdown (``block_md.render_one``), which is what an
-    amend names and rewrites."""
+    """The feature's description as ``[{id, text}]``, each block alone as Markdown, in read mode ``mode``."""
     out = []
     for b in store.body(fid)[1:]:
         if b.kind in kinds and (spec := block_spec(store, b, mode)) is not None:
@@ -95,15 +73,14 @@ def feature_entry(store: Store, fid: str, *, full: bool = True, mode: str = "rej
     }
     if full:
         entry["blocks"] = description_blocks(store, fid, mode=mode)
-        # An image, a link, a pdf: read, not amended, so not in `blocks`.
+        # An image, a link, a pdf: read, not amended.
         if kinds := [w for b in store.body(fid) if b.kind not in BUILTIN and b.layout.flow
                      if (w := kind_words(b, store))]:
             entry["kind_blocks"] = kinds
         if n := notes(store, fid):
             entry["notes"] = n
         entry["bindings"] = sorted(b.symbol for b in store.bindings.values() if b.feature == fid)
-        wb = written_by(store, fid)
-        if wb:
+        if wb := written_by(store, fid):
             entry["written_by"] = wb
     if phase(store, fid) == "planned":
         entry["planned"] = True
@@ -112,8 +89,8 @@ def feature_entry(store: Store, fid: str, *, full: bool = True, mode: str = "rej
 
 def select_context(store: Store, graph: Graph, files: set[str], changed_symbols: set[str] | None = None,
                    *, mode: str = "rejected") -> tuple[list[dict], list[dict], dict]:
-    """``(subtree, all_titles, context)`` as JSON-ready dicts, the features
-    read in ``mode``."""
+    """``(subtree, all_titles, context)``: the features bound in ``files`` one graph hop out, with
+    their parents and children, read in ``mode``."""
     changed_symbols = set(changed_symbols or ())
     seed_bindings = [b for b in store.bindings.values() if b.file in files]
     seed_features = {b.feature for b in seed_bindings}
@@ -132,9 +109,8 @@ def select_context(store: Store, graph: Graph, files: set[str], changed_symbols:
         p = parent_of(headings, index[fid])
         if p:
             ids.add(p)
-        # children: headings dominated by fid
         for b in store.range(fid)[1:]:
-            if b.kind == "heading" and parent_of(headings, index[b.id]) == fid:
+            if b.kind == HEADING and parent_of(headings, index[b.id]) == fid:
                 ids.add(b.id)
     for h in headings:
         if phase(store, h.id) == "planned":
@@ -146,11 +122,9 @@ def select_context(store: Store, graph: Graph, files: set[str], changed_symbols:
 
 
 def feature_context(store: Store, graph: Graph, fid: str) -> tuple[list[dict], list[dict], dict]:
-    """What an agent building ``fid`` reads, as ``select_context`` returns it:
-    the feature and every feature under it, then each feature owning a symbol
-    one call, import or inheritance away from their code, either way: what it
-    uses, so a change to a shared symbol is made knowing what its owner says,
-    and what uses it, which a changed signature breaks."""
+    """What an agent building ``fid`` reads: its subtree, then each feature owning a symbol one
+    reference away from that code in either direction (a shared symbol's owner, a caller a changed
+    signature breaks)."""
     in_range = [b.id for b in store.range(fid) if b.kind == HEADING]
     symbols = {b.symbol for b in store.bindings.values() if b.feature in in_range}
     near: list[str] = []
@@ -184,8 +158,7 @@ def _graph_context(store: Store, graph: Graph, symbols: set[str], seed_features:
 
 
 def impacted_features(store: Store, graph: Graph, changed_symbols: set[str]) -> dict[str, list[str]]:
-    """Features whose code calls or imports the changed symbols (upstream
-    dependents), with the symbols that make them so."""
+    """Features whose code references the changed symbols, with those symbols."""
     out: dict[str, list[str]] = {}
     changed_owner = {s: owner_of(store, s) for s in changed_symbols}
     for sym in changed_symbols:

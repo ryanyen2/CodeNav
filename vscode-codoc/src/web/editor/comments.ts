@@ -1,21 +1,5 @@
-/**
- * comments.ts: comment threads as kind blocks (docs/model.md, "Block kinds").
- *
- * A comment is a block of kind `comment` (one message per block, `thread`
- * shared by replies) anchored by a `comment{block}` mark on the words it
- * discusses. It is out of the reading flow: the editor never renders it as a
- * node; it draws a card in the margin beside the anchor block. Everything a
- * card does is ordinary ops by the person: a new thread is `block.add` +
- * `text.insert` (the body) + `text.mark(comment)`; a reply is another block;
- * Resolve is `block.set(status)`; Build it hands off the anchor's feature,
- * and the open thread is the request the agent reads with it.
- *
- * A thread is drawn as words, not a box: who wrote each message and what they
- * said, set beside the line it is about. Its reply field and its actions show
- * when the thread is in use (hovered, focused, or opened from its words). A
- * page too narrow for a margin shows one thread at a time, under its words,
- * when they are clicked.
- */
+// Comment threads: `comment` blocks anchored by a `comment{block}` mark, drawn in the margin
+// beside their words (or one at a time under them on a narrow page), never as nodes.
 import type { EditorView } from '@tiptap/pm/view';
 
 import { who } from '../calc/claims';
@@ -25,10 +9,9 @@ import { START, textField, type OpBody, type ProjectedBlock, type Projection } f
 interface Message { bid: string; actor: string; at: string; body: string }
 export interface Thread {
     id: string;
-    anchor: string;          // the block the mark sits in
+    anchor: string;
     anchorText: string;
-    /** What the thread asks for: the code, or the code and the prose. A `note` is
-     *  the loop's aside on a detail the prose leaves to the code, and asks for nothing. */
+    /** What the thread asks for; a `note` is the loop's aside and asks for nothing. */
     scope: 'code' | 'both' | 'note';
     status: 'open' | 'resolved';
     first: string;           // the message that speaks for the thread (`derive.first_message`)
@@ -37,16 +20,13 @@ export interface Thread {
 
 const COMMENT = 'comment';
 
-/** Everything a card draws. A card whose key is unchanged is the same card and
- *  is left alone, with whatever its reader typed into it. */
+/** Everything a card draws: an unchanged key keeps the card, and what was typed into it. */
 function threadKey(t: Thread): string {
     return [t.anchor, t.anchorText, t.scope, t.status, t.messages.length,
             t.messages.map(m => `${m.actor}\u0000${m.body}`).join('\u0001')].join('|');
 }
 
-/** Where each thread's words are now: the block holding its `comment` mark.
- *  The `anchor` field is the hint the thread was written with; the mark is the
- *  anchor of record, and it travels with the words through a split or a merge. */
+/** Thread → the block holding its `comment` mark, the anchor of record (the `anchor` field is a hint). */
 export function anchorsOf(proj: Projection): Map<string, string> {
     const out = new Map<string, string>();
     for (const b of proj.blocks) {
@@ -58,22 +38,15 @@ export function anchorsOf(proj: Projection): Map<string, string> {
     return out;
 }
 
-/** The thread a comment block is a message of: its `thread` when that is a
- *  non-empty string, else its own id. `derive.thread_id` reads it the same way;
- *  `test/fixtures/thread-cases.json` pins both. */
-export function threadIdOf(b: ProjectedBlock): string {
+/** Its `thread` when non-empty, else its own id, as `derive.thread_id` reads it
+ *  (`test/fixtures/thread-cases.json` pins both). */
+function threadIdOf(b: ProjectedBlock): string {
     const t = (b.fields as Record<string, unknown>).thread;
     return typeof t === 'string' && t ? t : b.id;
 }
 
-/** Threads from the projection's comment blocks, in document order. A thread
- *  is open or resolved as a whole, and its first message says which, and what
- *  it is on and asks for (`anchor_text`, `scope`): the block the thread id
- *  names, when that is in this thread, else the thread's first message in
- *  document order. The directive and the policy on who may resolve a thread
- *  read the same block (`derive.first_message`), so a reply that says `open`
- *  on a resolved thread, or asks for more than its first message, is neither
- *  shown nor sent to the agent. */
+/** Threads in document order. Status, anchor text and scope come from the first message (the
+ *  block the thread id names, else the first in order), as `derive.first_message` reads it. */
 export function threadsOf(proj: Projection): Thread[] {
     const live = anchorsOf(proj);
     const groups = new Map<string, ProjectedBlock[]>();
@@ -98,7 +71,7 @@ function message(b: ProjectedBlock): Message {
     return { bid: b.id, actor: first?.actor ?? '', at: first?.at ?? '', body: body?.text ?? '' };
 }
 
-/** The ops for a new thread on `anchor`'s words `[start, end]` (character refs). */
+/** The ops for a new thread on `anchor`'s characters `[start, end]`. */
 export function newThreadOps(bid: string, anchor: string, anchorText: string, body: string, scope: 'code' | 'both',
                              start: unknown, end: unknown): OpBody[] {
     return [
@@ -122,42 +95,30 @@ export function resolveOps(t: Thread): OpBody[] {
     return t.messages.map(m => ({ kind: 'block.set', target: { bid: m.bid, path: 'status' }, payload: { value: 'resolved' } }));
 }
 
-export interface MarginHost {
+interface MarginHost {
     submit(ops: OpBody[]): void;
     /** Hand the anchor's feature off, and build it. */
     build(thread: Thread): void;
     newBid(): string;
-    featureOf(bid: string): string | null;
-    /** The viewer, and whether they answer for the tree. A contributor may
-     *  resolve only a thread they started and may not hand off. The applier
-     *  refuses the rest, and a button whose refusal reloads the card is worse
-     *  than no button. */
+    /** A non-decider may resolve only their own thread and never hand off: no button the applier refuses. */
     me?(): { actor: string; decides: boolean };
 }
 
-/** How wide a thread is beside the text, and the gap between them. */
 const WIDTH = 240, GAP = 48;
 
-/** Which side of its words a card over the page opens on, in the page's
- *  coordinates: under them when it fits in the view, over them when only that
- *  fits, else under. The caller decides once, when the card opens, and keeps
- *  that side while it stays open, so a keystroke, an adoption or a scroll never
- *  flips it; near the bottom edge it no longer opens below the fold. */
+/** Whether a card over the page opens above its words: only when below does not fit and above
+ *  does. Decided once when it opens, so a keystroke or a scroll never flips it. */
 export function popAbove(top: number, bottom: number, h: number, view: { top: number; bottom: number }): boolean {
     return bottom + 6 + h > view.bottom && top - 6 - h >= view.top;
 }
 
-/** The card's top on the side chosen. */
 export const popTop = (top: number, bottom: number, h: number, above: boolean): number => above ? top - 6 - h : bottom + 6;
 
-/** The margin: one card per open thread, hung beside its anchor's line. */
 export class Margin {
     readonly el: HTMLElement;
     private threads: Thread[] = [];
     private draft: { anchor: string; anchorText: string; start: unknown; end: unknown } | null = null;
-    /** The thread opened from its words, or focused. */
     private active: string | null = null;
-    /** For each card open over the page, the side it opened on (`popAbove`). */
     private readonly above = new Map<string, boolean>();
     private frame = 0;
 
@@ -166,7 +127,6 @@ export class Margin {
         this.el.className = 'codoc-margin';
         page.append(this.el);
         window.addEventListener('resize', () => this.layout());
-        // Clicking commented words opens their thread; clicking elsewhere on the page closes it.
         page.addEventListener('mousedown', ev => {
             const t = ev.target as HTMLElement | null;
             if (t?.closest?.('.codoc-card')) return;
@@ -181,19 +141,15 @@ export class Margin {
         this.render();
     }
 
-    /** Start a thread on the current selection (the app passes the anchor refs). */
     compose(anchor: string, anchorText: string, start: unknown, end: unknown): void {
         this.draft = { anchor, anchorText, start, end };
         this.active = null;
         this.render();
-        // Place the card before focusing it, and focus without scrolling: a
-        // field focused where it was first put (the top of the page) would
-        // take the reader's view there.
+        // Place before focusing, without scrolling, or the view jumps to where it was first put.
         this.place();
         (this.el.querySelector('.codoc-card.is-draft textarea') as HTMLTextAreaElement | null)?.focus({ preventScroll: true });
     }
 
-    /** Open a thread (or none), as clicking its words does. */
     open(id: string | null): void {
         if (id === this.active) return;
         this.active = id;
@@ -202,13 +158,10 @@ export class Margin {
         this.layout();
     }
 
-    /** One element per thread, kept across updates and keyed by its id. Only a
-     *  card whose thread changed is rebuilt. A card that is never replaced
-     *  keeps what its reader typed into it, the focus and the caret, none of
-     *  which survive a rebuild because a textarea's value lives only in the DOM. */
+    /** One element per thread; only a changed one is rebuilt, so a textarea keeps its value and focus. */
     private cards = new Map<string, { el: HTMLElement; key: string }>();
 
-    /** Who the cards were drawn for: a message by the viewer reads "you". */
+    /** Who the cards were drawn for: the viewer's messages read "you". */
     private drawnFor = '';
 
     private render(): void {
@@ -226,7 +179,7 @@ export class Margin {
         for (const [id, t] of want) {
             const key = id === 'draft' ? `draft:${this.draft?.anchor}:${this.draft?.anchorText}` : threadKey(t!);
             const held = this.cards.get(id);
-            if (held && held.key === key) { this.el.append(held.el); continue; }   // append = move into order
+            if (held && held.key === key) { this.el.append(held.el); continue; }   // moves it into order
             const el = this.card(t, t ? null : this.draft);
             el.classList.toggle('is-active', id === this.active);
             held?.el.replaceWith(el);
@@ -278,7 +231,6 @@ export class Margin {
             ta.value = '';
             this.render();
         };
-        // Enter sends; Shift-Enter is a new line; Escape puts the thread away.
         ta.addEventListener('keydown', ev => {
             if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); post(t?.scope ?? 'code'); }
             else if (ev.key === 'Escape') { ev.preventDefault(); if (!t) { this.draft = null; this.render(); } else this.open(null); this.view()?.dom.focus({ preventScroll: true }); }
@@ -291,7 +243,6 @@ export class Margin {
             if (me.decides && t.scope !== 'note') btn(actions, 'Hand off', () => this.host.build(t), 'codoc-btn-human', 'Ask the agent to act on this thread');
             card.append(actions);
         } else {
-            // What the agent may change for this request: the code, or the code and the description.
             const scope = document.createElement('label');
             scope.className = 'codoc-scope';
             const both = document.createElement('input');
@@ -310,7 +261,7 @@ export class Margin {
         return card;
     }
 
-    /** The anchored words of the open thread, or of the one under the pointer, read stronger. */
+    /** Light the words of the open thread and of the one under the pointer. */
     private light(hover?: string): void {
         const dom = this.view()?.dom;
         if (!dom) return;
@@ -318,10 +269,7 @@ export class Margin {
         dom.querySelectorAll('[data-comment]').forEach(e => e.classList.toggle('is-active', ids.has((e as HTMLElement).dataset.comment ?? '')));
     }
 
-    /** Hang each thread beside its words, stacking the ones that would overlap,
-     *  or, when the page has no room beside the text, show the open one under
-     *  its words. Runs on every change to the page, in the next frame, so a
-     *  thread stays with its line while anyone types above it. */
+    /** Hang each thread beside its words, stacked, or the open one under them on a narrow page. */
     layout(): void {
         if (this.frame) return;
         this.frame = requestAnimationFrame(() => { this.frame = 0; this.place(); });
@@ -339,8 +287,7 @@ export class Margin {
         const seen = new Set<string>();
         for (const card of Array.from(this.el.children) as HTMLElement[]) {
             const id = card.dataset.thread ?? '';
-            // Any mark inside a comment's words (bold, a link, a citation) cuts
-            // them into spans: the card answers to all of them, first to last.
+            // Other marks cut a comment's words into spans: answer to all of them.
             const spans = id ? Array.from(v.dom.querySelectorAll(`[data-comment=${attr(id)}]`)) : [];
             const anchor = v.dom.querySelector(`[data-bid=${attr(card.dataset.anchor ?? '')}]`);
             const rects = (spans.length ? spans : anchor ? [anchor] : []).map(e => e.getBoundingClientRect());
@@ -368,7 +315,6 @@ export class Margin {
             card.style.top = `${y}px`;
             floor = y + card.offsetHeight + 16;
         }
-        // A thread that went away (resolved, deleted) takes its side with it.
         for (const key of [...this.above.keys()]) if (!seen.has(key)) this.above.delete(key);
     }
 }

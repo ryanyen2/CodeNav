@@ -1,9 +1,4 @@
-"""Scoped/projected reads over the LanceDB chunk index.
-
-``read_all_chunks`` must push the file filter down to LanceDB and be able to
-drop the heavy ``source`` column; ``compute_changeset`` reads source only for
-the files that changed.
-"""
+"""Scoped reads over the LanceDB chunk index, and a change set that reads source only where it changed."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -48,8 +43,6 @@ def test_missing_index_returns_empty(tmp_path):
 
 
 def test_compute_changeset_reads_source_only_for_the_files_that_changed(tmp_path, monkeypatch):
-    """Both snapshots leave the source column out; source is read for the
-    files whose chunks changed, and for every row with ``all_sources``."""
     import codoc.index.changes as diff_mod
     from codoc.index.reader import ChunkRow
 

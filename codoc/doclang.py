@@ -1,21 +1,6 @@
-"""The tree's authoring language: language profiles, and text helpers that work in any script.
-
-Not ``codoc/index/lang``, which holds the programming languages of the code.
-This module is about the language titles, descriptions and directives are
-written in. The two are independent: a Python repository can have a Mandarin
-tree.
-
-**Profiles** (:class:`DocLanguage`, :func:`resolve`,
-:func:`workspace_doc_language`, :func:`prompt_directive`): which language the
-workspace writes in, and how a prompt asks a model to write it. The setting is
-``doc_language`` in the tracked ``.codoc/config.json``, so every contributor's
-daemon writes the same language; ``CODOC_DOC_LANGUAGE`` overrides it for one
-process.
-
-**Script helpers** (:func:`norm_key`, :func:`char_budget`,
-:func:`detect_prose_language`): these read only the text they are given. A
-tree can hold English and Chinese nodes side by side, so one per-repository
-setting would be wrong for some of them.
+"""The tree's authoring language (not ``codoc/index/lang``, the code's): profiles that tell a model which
+language to write, and script helpers that read only the text they are given, since one tree can hold
+English and Chinese nodes side by side. The setting is ``doc_language`` in the tracked config.
 """
 from __future__ import annotations
 
@@ -28,18 +13,9 @@ from pathlib import Path
 from codoc.calculus.scripts import HANGUL, LOGOGRAPHIC, SPACED, UNSPACED_ALPHA, ScriptClass, script_of
 from codoc.workspace.config import read_config
 
-# ---------------------------------------------------------------------------
-# Scripts
-# ---------------------------------------------------------------------------
-# The table lives in calculus, which `ingest` also cuts text by.
-
 
 def script_mix(text: str) -> dict[str, float]:
-    """Fraction of the *letters* in ``text`` belonging to each script class.
-
-    Digits, punctuation, and whitespace are excluded: they appear in every script
-    and would dilute the signal toward SPACED.
-    """
+    """Fraction of the letters in ``text`` in each script class (digits and punctuation are in every script)."""
     counts: dict[str, int] = {}
     total = 0
     for ch in text or "":
@@ -57,64 +33,25 @@ _BY_NAME = {c.name: c for c in (SPACED, LOGOGRAPHIC, UNSPACED_ALPHA, HANGUL)}
 
 
 def chars_per_word(text: str) -> float:
-    """Mean characters per word for ``text``, blended across its scripts.
-
-    Blended rather than winner-take-all because the mixed case is the normal one:
-    a Chinese description citing ``parse_tree`` is most of the way to LOGOGRAPHIC
-    but not all of it, and a threshold derived from this number should move
-    proportionally rather than snap.
-    """
+    """Mean characters per word, blended across ``text``'s scripts so a threshold built on it moves rather
+    than snaps on mixed text (a Chinese description citing ``parse_tree``)."""
     mix = script_mix(text)
     if not mix:
         return SPACED.chars_per_word
     return sum(_BY_NAME[name].chars_per_word * frac for name, frac in mix.items())
 
 
-# ---------------------------------------------------------------------------
-# Normalization
-# ---------------------------------------------------------------------------
-
 def norm_key(text: str | None) -> str:
-    """The identity key for a title: NFKC + casefold + collapsed whitespace.
-
-    What it folds together is what codoc considers "the same title". NFKC
-    matters for CJK input: an IME emits full-width forms (``，`` ``（`` ``ａ``)
-    that look identical to their ASCII twins in the tree, so without it two
-    titles a person cannot tell apart count as different.
-
-    ``casefold`` rather than ``lower`` because it is the correct case-insensitive
-    fold for non-English text (German ``ß``, Greek final sigma) and identical to
-    ``lower`` for ASCII.
-
-    Simplified and Traditional Han are not folded: 简体/繁體 are a
-    localization choice, not a spelling variant, and a repo that authors in one
-    never sees the other. Folding them would need a conversion table and would
-    merge two legitimately distinct trees in a repo that hosts both.
-    """
+    """The key two titles a person cannot tell apart share: NFKC (an IME's full-width ``，`` ``ａ``),
+    casefold (``ß``, final sigma), collapsed whitespace. Simplified and Traditional Han stay distinct."""
     s = unicodedata.normalize("NFKC", (text or "").strip())
     return re.sub(r"\s+", " ", s).casefold()
 
 
-# ---------------------------------------------------------------------------
-# Script-scaled budgets
-# ---------------------------------------------------------------------------
-
 def char_budget(base_chars: int, text: str) -> int:
-    """A character count written for Latin prose, rescaled for ``text``'s script.
-
-    Prompt budgets are capped in characters but paid for in tokens, and the two
-    diverge by roughly the same factor as word length: 400 characters of English
-    is ~100 tokens, 400 characters of Chinese is several times that. Scaling the
-    cap down keeps the information, and the bill, roughly constant. A minimum
-    scales the same way: two English words are 12 characters, two Chinese
-    words 4.
-    """
+    """A character count written for Latin prose, rescaled for ``text``'s script by word length, which is
+    roughly how characters and tokens diverge (two English words are 12 characters, two Chinese words 4)."""
     return round(base_chars * chars_per_word(text) / SPACED.chars_per_word)
-
-
-# ---------------------------------------------------------------------------
-# Language profiles
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -129,22 +66,18 @@ class DocLanguage:
 
     @property
     def is_default(self) -> bool:
-        """English, the language every prompt is written in. The directive is
-        empty for it, so an English repo's prompts carry no extra section."""
+        """English, the prompts' own language: its directive is empty."""
         return self.code == "en"
 
 
-# ``prose_rule`` is a list of ``- `` lines: the directive below appends them to its
-# own bullets, and translate.txt puts them under its Register heading.
+# ``prose_rule`` is ``- `` lines: the directive appends them to its bullets, translate.txt to its Register.
 _CJK_PUNCT = (
     "- Use the language's own punctuation (。，；：、「」《》), not ASCII.\n"
     "- Put a space on each side of Latin text inside a sentence: `使用 parse_tree 解析`."
 )
 
-# Register. Asked for "documentation" in Chinese with nothing else, a model writes
-# 书面语: nominalized, 被-heavy, in English clause order, and harder to read than the
-# English it came from. Each line names one construction the model can check its own
-# sentence against; a general "write plainly" does not change the output.
+# Asked for Chinese documentation, a model writes nominalized, 被-heavy 书面语 in English clause order. Each
+# line names one construction it can check a sentence against; a general "write plainly" changes nothing.
 _ZH_HANS_REGISTER = (
     "\n- Plain spoken 白话, as an engineer explains their own code to a colleague. Not 书面语, not 翻译腔."
     "\n- Lead with the verb: 「先解析，再判断」, not 「进行解析之后作出判断」."
@@ -163,8 +96,7 @@ _ZH_HANT_REGISTER = (
     "\n- Break a long English sentence at its clauses, with 。 and ，."
 )
 
-# Calques show first in titles: an English modifier stack ("transfer-aware dedup")
-# becomes a noun pile no one would say. Chinese titles are most naturally verb-object.
+# Calques show first in titles: an English modifier stack becomes a noun pile no one would say.
 _ZH_TITLE = (
     "a phrase of 4 to 12 characters, verb-object (「读取银行对账单」) or a plain noun phrase "
     "(「脚注识别」), with no trailing punctuation. Not an English-ordered stack of modifiers: "
@@ -204,9 +136,7 @@ _PROFILES: dict[str, DocLanguage] = {
     ),
 }
 
-# Display names for tags with no bespoke profile. These are spaced scripts whose
-# title/prose rules are the English ones, so the generic profile fits them and the
-# table only has to supply a name the model recognizes.
+# Names the model recognizes, for tags the generic profile fits.
 _GENERIC_NAMES: dict[str, str] = {
     "ar": "Arabic / العربية", "cs": "Czech / Čeština", "de": "German / Deutsch",
     "es": "Spanish / Español", "fi": "Finnish / Suomi", "fr": "French / Français",
@@ -217,18 +147,12 @@ _GENERIC_NAMES: dict[str, str] = {
     "tr": "Turkish / Türkçe", "uk": "Ukrainian / Українська", "vi": "Vietnamese / Tiếng Việt",
 }
 
-#: Env var that overrides the workspace setting (a one-off run in another
-#: language, or a CI job that wants English output).
+# Overrides the workspace setting for one process.
 ENV_VAR = "CODOC_DOC_LANGUAGE"
 
 
 def _generic(code: str) -> DocLanguage:
-    """A usable profile for any tag without a bespoke one.
-
-    Unknown tags resolve rather than raise: a model writes Norwegian well from
-    the tag alone, and there is nothing codoc needs to know about Norwegian that
-    the generic spaced-script rules don't cover.
-    """
+    """A profile for any tag without a bespoke one: a model writes Norwegian well from the tag alone."""
     key = code.strip().casefold()
     name = _GENERIC_NAMES.get(key) or _GENERIC_NAMES.get(key.split("-")[0]) or code
     script = UNSPACED_ALPHA if key.split("-")[0] in ("th", "km", "lo", "my") else SPACED
@@ -241,9 +165,7 @@ def _generic(code: str) -> DocLanguage:
     )
 
 
-# A BCP 47 tag: subtags of letters or digits, 1–8 characters, joined by hyphens.
-# The tree's language is written into a tracked file every clone reads, so the
-# hub takes a tag and not a string.
+# A BCP 47 tag. The language is written into a tracked file every clone reads, so the hub takes only a tag.
 _TAG = re.compile(r"^[A-Za-z0-9]{1,8}(-[A-Za-z0-9]{1,8}){0,4}$")
 
 
@@ -252,36 +174,26 @@ def is_language_tag(code: str | None) -> bool:
 
 
 def resolve(code: str | None) -> DocLanguage:
-    """The profile for a language tag. Blank/unknown-shaped input → English.
-
-    Tag matching is case-insensitive and falls back from ``zh-Hans-CN`` to
-    ``zh-Hans`` to ``zh``, so an over-specific locale from an OS or editor
-    setting still lands on the right profile.
-    """
+    """The profile for a language tag, case-insensitive, falling back from ``zh-Hans-CN`` to ``zh-Hans`` to
+    ``zh``; blank is English."""
     raw = (code or "").strip()
     if not raw:
         return _PROFILES["en"]
     key = raw.casefold().replace("_", "-")
     if key in _PROFILES:
         return _PROFILES[key]
-    # zh-Hans-CN → zh-hans; also maps bare "zh" to Simplified, the majority case.
     parts = key.split("-")
     for n in range(len(parts) - 1, 0, -1):
         if "-".join(parts[:n]) in _PROFILES:
             return _PROFILES["-".join(parts[:n])]
-    if parts[0] == "zh":
+    if parts[0] == "zh":            # a bare "zh" is Simplified, the majority case
         return _PROFILES["zh-hant"] if any(
             p in ("hant", "tw", "hk", "mo") for p in parts) else _PROFILES["zh-hans"]
     return _generic(raw)
 
 
 def workspace_doc_language(codoc_dir: str | Path | None) -> DocLanguage:
-    """The doc language in force: env var > workspace config > English.
-
-    The env var is checked first, so a one-off run can override the committed
-    workspace setting: an operator who exports the var means it for this run.
-    A stale export left in the shell overrides the setting too.
-    """
+    """The doc language in force: ``CODOC_DOC_LANGUAGE`` > workspace config > English."""
     env = os.environ.get(ENV_VAR, "").strip()
     if env:
         return resolve(env)
@@ -290,44 +202,17 @@ def workspace_doc_language(codoc_dir: str | Path | None) -> DocLanguage:
     return resolve(read_config(codoc_dir).get("doc_language"))
 
 
-# ---------------------------------------------------------------------------
-# Per-node language: observed, never imposed
-# ---------------------------------------------------------------------------
-# The workspace setting says what language codoc writes new prose in. It does not
-# say what language the tree is in, because an author is allowed to be
-# inconsistent on purpose: describing intent in Chinese while a revision they typed themselves is
-# in English, and reaching for the English term whenever that is the word people
-# actually use. Both are ordinary technical writing, not drift to be corrected.
-#
-# So the setting governs prose codoc originates (a new node, a fresh
-# description), and everything that touches prose already on the page follows the
-# page. That is why this is detection rather than a stored per-feature column: a
-# column records what the language was when someone last set it, goes stale the
-# moment the author rewrites the node in the other language, and needs a migration
-# to add. Detection is always current and costs a codepoint scan.
-
-# Spans that stay in the code's language no matter what the prose is: inline code,
-# markdown link labels + targets, and bare `codoc:` refs. Stripped before judging
-# what language a description is in, because a well-cited Chinese description carries two
-# long identifiers against a dozen Han characters, and the raw string would
-# measure as English.
+# The setting governs prose codoc originates; prose on the page follows the page, detected per text since
+# an author may mix languages on purpose. Code spans are stripped first: a well-cited Chinese description
+# carries long identifiers against a dozen Han characters and would measure as English.
 _CODEISH = re.compile(r"`[^`]*`|\[[^\]]*\]\([^)]*\)|\bcodoc:[^\s)]+|https?://\S+")
 
-#: Share of a script's letters needed to call prose "in" that script.
+# Share of a script's letters needed to call prose "in" that script.
 SCRIPT_FLOOR = 0.30
-
-#: The floor for a script that is not spaced, much lower. Borrowing runs
-#: one way: Chinese technical prose is full of English terms, while English
-#: technical prose almost never reaches for 使用 or 。. And the two sides are not
-#: measured on the same scale: a Han content word is one or two
-#: characters where the English term beside it is ten, so character share
-#: systematically overweights the Latin. "使用 tree-sitter 解析 Python 与
-#: TypeScript。" is 16% Han characters and unmistakably a Chinese sentence; a
-#: symmetric floor would call it English.
+# Much lower for an unspaced script: borrowing runs one way, and a Han word is one or two characters beside
+# a ten-letter English term. "使用 tree-sitter 解析 Python 与 TypeScript。" is 16% Han and Chinese.
 UNSPACED_FLOOR = 0.10
-#: …but not from a single stray character: an English description citing one
-#: product name in Han is still English.
-_MIN_UNSPACED_LETTERS = 2
+_MIN_UNSPACED_LETTERS = 2           # one stray Han name does not make English prose Chinese
 
 
 def strip_code_spans(text: str) -> str:
@@ -336,15 +221,7 @@ def strip_code_spans(text: str) -> str:
 
 
 def prose_script(text: str) -> ScriptClass | None:
-    """The script ``text``'s *prose* is written in, or None when there is no signal.
-
-    None means "draw no conclusion", as for an empty description or a run of digits.
-    Callers must treat it as "keep whatever you would have done anyway".
-
-    A non-spaced script wins on a much smaller share than a spaced one (see
-    :data:`UNSPACED_FLOOR`), because a mixed CJK/Latin string is nearly always CJK
-    prose quoting Latin terms rather than the reverse.
-    """
+    """The script ``text``'s prose is written in, or None for no signal (callers keep what they had)."""
     stripped = strip_code_spans(text)
     mix = script_mix(stripped)
     if not mix:
@@ -360,9 +237,7 @@ def prose_script(text: str) -> ScriptClass | None:
     return _BY_NAME[name] if frac >= SCRIPT_FLOOR else None
 
 
-# Kana and Hangul name a language where Han does not: Han is shared by Chinese
-# and Japanese, but only Japanese uses kana and only Korean uses Hangul. So a script
-# class of LOGOGRAPHIC cannot name a language on its own, while these two can.
+# Han is shared by Chinese and Japanese; only kana and Hangul name a language.
 _KANA = ((0x3040, 0x30FF), (0x31F0, 0x31FF))
 
 
@@ -378,38 +253,23 @@ def _decisive_tag(text: str) -> str | None:
 
 
 def prose_letters(text: str) -> int:
-    """How many letters of real prose ``text`` carries, code spans excluded.
-
-    Callers use it as an evidence threshold. A title that is nothing but an
-    identifier, or a two-word fragment, cannot support a claim about what language
-    it is in, and a check that makes one anyway will often be wrong.
-    """
+    """Letters of prose in ``text``, code spans excluded: the evidence a language check needs."""
     return sum(1 for ch in strip_code_spans(text) if ch.isalpha())
 
 
 def detect_prose_language(text: str, default: DocLanguage) -> DocLanguage:
-    """The language ``text`` appears to be written in, falling back to ``default``.
-
-    Resolution is by *script*, so it can tell Chinese from English but not French
-    from Spanish. It returns ``default`` rather than guessing whenever the
-    scripts agree, which is the case where a model reading the surrounding
-    prose does better than a codepoint scan. Within one script, "match the writing
-    you are editing" is the prompt's job, not this function's.
-    """
+    """The language ``text`` appears to be in, by script, else ``default``: it tells Chinese from English,
+    not French from Spanish, which is the prompt's job."""
     script = prose_script(text)
     if script is None:
         return default
-    # Kana / Hangul name a language outright, and must be checked even when the
-    # script class agrees with the default: Han is shared, so a Japanese sentence in
-    # a Chinese tree classifies as LOGOGRAPHIC and would otherwise pass as Chinese.
+    # Checked even when the script agrees: a Japanese sentence in a Chinese tree is LOGOGRAPHIC too.
     decisive = _decisive_tag(strip_code_spans(text))
     if decisive:
         return _PROFILES[decisive]
     if script is default.script:
         return default
-    # A different script than the default. Prefer a profile whose own script
-    # matches, so a Latin revision inside a Chinese tree resolves to English rather
-    # than to some other spaced language the repo never mentioned.
+    # A Latin revision inside a Chinese tree is English, not some other spaced language.
     if script is SPACED:
         return _PROFILES["en"]
     for lang in _PROFILES.values():
@@ -418,25 +278,11 @@ def detect_prose_language(text: str, default: DocLanguage) -> DocLanguage:
     return default
 
 
-# ---------------------------------------------------------------------------
-# The prompt directive
-# ---------------------------------------------------------------------------
-
 def prompt_directive(lang: DocLanguage, *, for_code_agent: bool = False) -> str:
-    """The block that tells a model which language to author in.
+    """The prompt block naming the language to author in; empty for English.
 
-    Empty for English (see :attr:`DocLanguage.is_default`).
-
-    The identifier rule matters most. A model asked to write Chinese
-    documentation will translate ``parse_tree`` to ``解析树`` inside a
-    ``codoc:`` link, and the binding it names stops resolving. A translated
-    tree that has lost its attachment to the code is worse than an English
-    one. Prose is translated; anything that is an address is not.
-
-    ``for_code_agent`` is for the realize prompt, whose reader writes source
-    files rather than tree nodes. It needs the opposite default: the tree is in
-    the doc language, but the code it is about to write is not automatically in
-    it: identifier and comment language is a property of the repo it is editing.
+    Never translating code matters most: a translated ``codoc:`` target names a binding that does not exist.
+    ``for_code_agent`` is for the realize prompt, whose source code follows the repository's language.
     """
     if lang.is_default:
         return ""

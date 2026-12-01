@@ -34,11 +34,9 @@ def test_translate_ingests_per_block_and_plans_human_prose(tmp_path):
 
     res = translate_tree(ws, language=zh, propose=fake)
     assert res.translated == 2 and res.planned == 1 and not res.skipped, res.skipped
-    # The human-written feature's translation is a plan (gray), not a trunk write:
-    # the live view shows both wordings, the accepted view the translation alone.
+    # The human-written feature's translation is a plan: live shows both wordings, accepted the translation.
     assert title(ws.store, client, "accepted") == "HTTP 客户端" and "client" in title(ws.store, client)
     assert any(p.actor == "translator:zh-Hans" and p.status == "open" for p in ws.store.plans.values())
-    # Focus span survived by identity.
     assert "**once**" in description(ws.store, client, "accepted")
     # Idempotent: a re-run finds nothing to do while the plan is open.
     res2 = translate_tree(ws, language=zh, propose=fake)
@@ -46,10 +44,7 @@ def test_translate_ingests_per_block_and_plans_human_prose(tmp_path):
 
 
 def test_translating_a_queued_feature_is_a_plan_even_when_the_loop_wrote_it(tmp_path):
-    """Translate goes through the machine gate like every machine write:
-    while a feature has pending intent the document wins, so its translation
-    is a plan even when the loop wrote every word of it."""
-    from codoc.calculus import ops as K
+    """While a feature has pending intent the document wins, whoever wrote its words."""
     ws = Workspace(tmp_path / ".codoc")
     bootstrap(ws, ROWS[:2], Graph(), propose_file=fake_file, propose_org=lambda *a, **k: [],
               propose_the_brief=lambda *a, **k: {}, concurrency=1)
@@ -68,12 +63,8 @@ def test_translating_a_queued_feature_is_a_plan_even_when_the_loop_wrote_it(tmp_
 
 
 def test_translate_says_when_it_skipped_a_feature_for_an_open_plan(tmp_path):
-    """A feature left alone because a proposal is open on it is reported as
-    skipped, with why; counting it as already translated would be a lie in the
-    one line the person reads."""
-    from codoc.calculus import ops as K
+    """Not counted as already translated."""
     from codoc.calculus.ids import START
-    from codoc.doclang import resolve
 
     ws = Workspace(tmp_path / ".codoc")
     ws.submit([
@@ -108,8 +99,7 @@ def test_translate_skips_a_feature_with_an_open_plan(tmp_path):
 
 
 def test_a_translation_writes_nothing_when_a_block_holds_an_open_plans_words(tmp_path):
-    """The translator was shown the text without the plan's words. Its
-    translation of that block is refused, and so is the rest of the feature."""
+    """The translator never saw the plan's words, so that block and the rest of the feature are refused."""
     from codoc.loops.translate import TranslateResult, _write
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)
@@ -127,17 +117,13 @@ def test_a_translation_writes_nothing_when_a_block_holds_an_open_plans_words(tmp
 
 
 def test_translate_never_leaves_an_empty_open_plan(tmp_path):
-    """A human-written feature whose translation is refused (a block came
-    back as a different kind) must not be left with an open, empty plan the
-    editor offers for a verdict."""
-    from codoc.loops.translate import translate_tree
+    """A refused translation of a human-written feature leaves no empty plan to offer for a verdict."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)     # human-written
-    from codoc.doclang import resolve
     lang = resolve("zh-Hans")
 
     def propose(payload, lang, **kw):
-        # a bullet where the feature has a paragraph
+        # A bullet where the feature has a paragraph.
         return {p["id"]: ("客户端", {b["id"]: "- 重试一次。" for b in p["blocks"]}) for p in payload}
 
     res = translate_tree(ws, language=lang, propose=propose)

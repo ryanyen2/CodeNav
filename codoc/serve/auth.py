@@ -1,20 +1,14 @@
-"""Sessions and roles for the hub.
-
-A visitor signs in with GitHub; their collaborator permission on the served
-repository is their role in the calculus's ``Roles`` table:
+"""Sessions and roles for the hub. A visitor's collaborator permission on the served
+repository is their role in the ``Roles`` table:
 
     admin / write / maintain   → maintainer   (trunk, verdicts, hand-offs)
     read / triage              → suggest      (plans of their own)
     not a collaborator         → none         (denied)
 
-``none`` is recorded in the tracked table on revocation and denied by the
-applier as well as at the door: it is the absence of a role, not a quieter
-one, and treating it as "everyone else" would make the record of a removal
-grant exactly what a contributor has.
-
-The permission check runs with the maintainer's token (the endpoint requires
-push access), never the visitor's. The browser holds only an opaque cookie.
-"""
+``none`` is recorded on revocation and denied by the applier as well as at the door: it is
+no role, and treating it as "everyone else" would make a recorded removal grant what a
+contributor has. The permission check uses the maintainer's token, never the visitor's,
+and the browser holds only an opaque cookie."""
 from __future__ import annotations
 
 import logging
@@ -26,10 +20,7 @@ from typing import Callable, Protocol
 
 COOKIE_NAME = "codoc_session"
 DEFAULT_TTL_SECONDS = 8 * 3600
-# How often a live session's collaborator permission is asked of GitHub again.
-# A role is decided at sign-in and a sign-in lasts a working day, so without
-# this a collaborator removed from the repository keeps the authority they
-# arrived with until the cookie expires.
+# A sign-in lasts a working day; without a re-check a removed collaborator keeps their role until it ends.
 DEFAULT_RECHECK_SECONDS = 600.0
 MAINTAINER, SUGGEST, NONE = "maintainer", "suggest", "none"
 
@@ -62,8 +53,7 @@ class Session:
 
 @dataclass
 class SessionStore:
-    """Server-side sessions keyed by the cookie value; in memory (one hub
-    process owns the repo). ``clock`` is injectable for TTL tests."""
+    """Server-side sessions keyed by the cookie value, in memory: one hub process owns the repo."""
     ttl_seconds: float = DEFAULT_TTL_SECONDS
     clock: Callable[[], float] = time.time
     _sessions: dict[str, Session] = field(default_factory=dict)
@@ -95,17 +85,10 @@ class AuthContext:
     recheck_seconds: float = DEFAULT_RECHECK_SECONDS
 
     def session(self, sid: str | None, codoc_dir: str | Path | None = None) -> Session | None:
-        """The session behind this cookie, with its role re-asked of GitHub on a
-        cadence. Revoking access has to reach a tab that is already open, and
-        the role it signed in with is a decision somebody has since changed.
+        """The cookie's session, its role re-asked of GitHub on a cadence so a revocation reaches an open tab.
 
-        The role is written back to the tracked ``config.json`` at every
-        re-check as well (``record_role`` writes nothing when the table already
-        says it): the session gate decides what the HTTP routes allow, and the
-        roles table decides what the applier allows. A demotion that reached
-        only the first would leave the daemon accepting their verdicts, and a
-        role a sign-in could not record (the file did not parse) is recorded at
-        the first re-check after somebody fixes it."""
+        Each re-check also records the role in ``config.json``: the session gates the routes,
+        the roles table gates the applier, and a demotion must reach both."""
         s = self.store.get(sid)
         if s is None:
             return None
@@ -124,21 +107,11 @@ class AuthContext:
 
 
 def record_role(codoc_dir: str | Path, login: str, role: str) -> None:
-    """Remember a login's role where every clone reads it: the tracked
-    ``config.json`` (``roles: {actor: role}``), so a rebuild on any
-    machine applies that contributor's ops under the same authority. The actor
-    is ``inbox.hub_actor``, never a bare ``human:<login>``, so no GitHub login can
-    name the maintainer's own identity.
+    """Record a login's role in the tracked ``config.json``, so every clone applies their ops alike.
 
-    This adds the person to the role table, or changes their entry, and so
-    edits a tracked file: signing in for the first time, and a re-check that
-    finds a changed role, leave ``config.json`` modified for the maintainer to
-    commit. It writes the ``roles`` key and nothing else.
-
-    A ``config.json`` that does not parse is left for the maintainer to fix
-    and the role is not recorded: the session still carries it, and writing
-    over the file would lose every other setting in it. The session's next
-    re-check records it once the file parses again."""
+    Keyed by ``inbox.hub_actor``, never a bare ``human:<login>``, so no login can name the
+    maintainer. A config that does not parse is left alone (writing over it would lose its
+    other settings); the session's next re-check records the role once it parses."""
     from codoc.workspace.config import ConfigUnreadable, read_config, write_config
     from codoc.workspace.inbox import hub_actor
     roles = dict(read_config(codoc_dir).get("roles") or {})

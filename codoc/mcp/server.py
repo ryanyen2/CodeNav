@@ -1,10 +1,6 @@
-"""codoc MCP server (FastMCP, stdio): the coding agent's surface.
+"""The codoc MCP server (FastMCP, stdio). The tool docstrings are the descriptions the agent reads.
 
-Registered at Claude Code's local scope, for this machine, by ``codoc
-install-hooks``. The ``.codoc`` directory is found by walking up from the
-agent's cwd. Tools return dicts; a missing
-workspace returns ``{"ok": False, "error": …}`` rather than raising.
-"""
+A missing ``.codoc`` returns ``{"ok": False, "error": …}`` rather than raising."""
 from __future__ import annotations
 
 import os
@@ -13,8 +9,8 @@ import signal
 from fastmcp import FastMCP
 
 from codoc.daemon import client, reads
-from codoc.workspace.layout import find_codoc_dir
 from codoc.mcp import tools
+from codoc.workspace.layout import find_codoc_dir
 
 mcp = FastMCP("codoc")
 
@@ -142,13 +138,9 @@ def main() -> None:
     except ValueError as e:
         raise SystemExit(str(e)) from None
 
-    # Claude Code stops a stdio server with SIGINT and then SIGTERM about 100 ms
-    # later, before the event loop has unwound, and SIGTERM's default skips
-    # atexit. A tool runs in a worker thread, and `release` waits for the
-    # batch it is applying, so the log never ends halfway through one. The
-    # stop runs once, and `os._exit` skips
-    # interpreter shutdown, which aborts on stdin's buffer lock while FastMCP's
-    # reader thread is blocked reading it.
+    # Claude Code sends SIGINT, then SIGTERM ~100 ms later (whose default skips atexit).
+    # `release` waits for the batch in flight, so the log never ends mid-batch; `os._exit`
+    # skips interpreter shutdown, which aborts on stdin's lock held by FastMCP's reader thread.
     def stop(*_):
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)

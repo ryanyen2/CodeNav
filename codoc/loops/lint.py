@@ -1,18 +1,7 @@
-"""The style guide's rules that can be checked in the words alone.
+"""The style guide's rules that can be checked in the words alone (``prompts/style.txt``).
 
-A model pass that writes descriptions is checked before its answer lands; an
-answer with faults is asked for again, with the faults listed, up to twice, and
-the answer with the fewest faults is kept (``checked``, called by ``bootstrap`` and
-``reflect``).
-
-A reason (a ``because``, ``so that`` or ``, so`` clause) must come from what
-states reasons: the comments and docstrings of the code the pass was shown
-(``comments``), the brief, the commit messages. Code says what happens, not
-why, so its other text is no evidence. Given that text (``evidence``), a
-reason with a content word absent from it is a fault: the model is
-asked to cut it or say what states it, and one still there after the retries is cut
-(``cut_reasons``): the sentence stays, its reason goes. A claim the code does
-not make is left to the prompt.
+A reason clause (``because``, ``so that``, ``, so``) must come from what states reasons: the
+comments of the code shown, the brief, the commits. Code says what happens, not why.
 
 ponytail: word overlap, not entailment; it catches a reason in words the
 evidence never uses ("precision" beside code that never says it), not one
@@ -36,30 +25,25 @@ _UNNAMED = re.compile(r"\b(?:this|that|the|a) (?:helper|function|method|routine)
 _REASON = re.compile(r"(?:\bbecause\b|\bso that\b|,\s*so\b)\s+([^.;:]+)", re.I)
 _WORD = re.compile(r"[a-z]{4,}")
 _COMMENT = re.compile(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|#[^\n]*|//[^\n]*|/\*[\s\S]*?\*/')
-
-
-def comments(source: str) -> str:
-    """The comments and docstrings in a chunk of Python or TypeScript: the text in it that can state a reason."""
-    return "\n".join(_COMMENT.findall(source))
 _COMMON = frozenset("""that this these those with from into than then when what which while where there their
 they them have been being will would could should must also only each every other some more most less such
 like just does done make makes made used uses using same over under after before about between within without
 always never""".split())
 
 
+def comments(source: str) -> str:
+    """The comments and docstrings in a chunk of Python or TypeScript."""
+    return "\n".join(_COMMENT.findall(source))
+
+
 def _unsourced(clause: str, evidence: str) -> bool:
-    """Whether any of a reason's content words is absent from the evidence: a
-    word no comment, brief or commit uses is the writer's own, so the reason
-    is at least partly inferred."""
+    """Whether a content word of the reason is absent from the evidence (by its five-letter stem)."""
     words = {w for w in _WORD.findall(clause.lower()) if w not in _COMMON}
-    # A word counts as present when the evidence holds its stem (``rounds`` for ``rounded``).
     return any(w[:5] not in evidence for w in words)
 
 
 def faults(ops: list[dict], evidence: str | None = None) -> list[str]:
-    """Each fault in the descriptions an answer writes (``add_node`` and
-    ``amend`` text), as one line naming the words it is in. ``evidence`` is
-    the text the pass was shown; without it, reasons are not checked."""
+    """One line per fault in the text an answer writes. Reasons are checked only given ``evidence``."""
     out: list[str] = []
     known = evidence.lower() if evidence is not None else None
     for o in ops:
@@ -100,8 +84,7 @@ def faults(ops: list[dict], evidence: str | None = None) -> list[str]:
     return out
 
 
-# A reason that ends its sentence, after words (not at a sentence's or a bullet's
-# start), with no citation or code inside it: what ``cut_reasons`` may remove.
+# A reason ending its sentence, after words, with no citation or code inside: what may be cut.
 _CUT = re.compile(r"(?:,\s*so|(?<=[\w)`\]])\s+so that|(?<=[\w)`\]])\s+because)\s+([^.;:\n\[\]`]+)(?=[.;:\n]|$)", re.I)
 
 
@@ -120,14 +103,12 @@ def cut_reasons(ops: list[dict], evidence: str) -> list[dict]:
     return out
 
 
-RETRIES = 2     # asks after the first, each only while faults remain
+RETRIES = 2
 
 
 def checked(ask, *args, evidence: str | None = None, **kwargs) -> tuple[list[dict], int]:
-    """``ask(*args, **kwargs)``, and again with ``fix`` while its answer has
-    faults (reasons checked against ``evidence``), at most ``RETRIES`` times;
-    the answer with the fewest faults, its unsourced reasons cut, and how many
-    more calls were made. A call that fails keeps the best answer so far."""
+    """``ask``, asked again with ``fix`` up to ``RETRIES`` times while faults remain: the answer with
+    the fewest faults, its unsourced reasons cut, and the number of extra calls."""
     tidy = (lambda x: cut_reasons(x, evidence)) if evidence is not None else (lambda x: x)  # noqa: E731
     best = ask(*args, **kwargs) or []
     found = faults(best, evidence)
@@ -149,9 +130,7 @@ def checked(ask, *args, evidence: str | None = None, **kwargs) -> tuple[list[dic
 
 
 def fix_note(found: list[str], earlier: list[dict]) -> str:
-    """What a further request adds to the prompt: the best answer so far and its
-    faults, so the model mends that answer rather than writing a new one, which
-    would bring faults of its own."""
+    """The best answer so far and its faults, so the model mends it rather than writes a new one."""
     lines = "\n".join(f"- {f}" for f in found)
     shown = json.dumps({"ops": earlier}, ensure_ascii=False)
     return ("\n\n## Mend this answer\n\nAn earlier answer to this request was:\n\n<solution>\n" + shown

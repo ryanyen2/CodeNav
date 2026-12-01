@@ -1,9 +1,4 @@
-/**
- * icons.ts: the page's icons, from Lucide (https://lucide.dev, v0.460.0, ISC
- * licence: "Permission to use, copy, modify, and/or distribute this software
- * for any purpose with or without fee is hereby granted"). Each is drawn on a
- * 24-unit grid, scaled to the size asked for, stroked in the text's colour.
- */
+// The page's icons: Lucide (https://lucide.dev, v0.460.0, ISC licence), on a 24-unit grid.
 const PATHS = {
     'arrow-right-to-line': '<path d="M17 12H3"/><path d="m11 18 6-6-6-6"/><path d="M21 5v14"/>',
     'chevron-right': '<path d="m9 18 6-6-6-6"/>',
@@ -19,7 +14,7 @@ const PATHS = {
 
 export type IconName = keyof typeof PATHS;
 
-/** An icon as markup, for `innerHTML`; `aria-hidden`, since a label or title says what it is. */
+/** An icon as markup; `aria-hidden`, since a label or title names it. */
 export function icon(name: IconName, size = 16): string {
     return `<svg class="codoc-i" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${PATHS[name]}</svg>`;
 }

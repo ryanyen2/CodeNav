@@ -1,16 +1,7 @@
-"""The hub's HTTP app.
+"""The hub's HTTP app; its routes are listed in docs/serve-deployment.md (Routes).
 
-Routes: ``/healthz``; ``/auth/login`` → GitHub → ``/auth/callback``;
-``/api/whoami``; ``/api/events`` (SSE: projection, status, this viewer's acks);
-``/api/message`` (POST, the page's ``PageToHost`` messages: ``submit``
-appends to ``inbox/hub-<login>.jsonl``; ``set-language`` writes ``config.json``
-for maintainers; ``realize`` and ``open-cite`` are refused with a reason);
-``/api/media/<name>``; the SPA shell and its assets.
-
-With an ``AuthContext`` every ``/api`` route needs a session whose role is not
-``none``. Without one the hub is for localhost and its single viewer is the
-owner, writing to ``cli`` as the local person (``inbox.local_actor``).
-"""
+With an ``AuthContext`` every ``/api`` route needs a session whose role is not ``none``.
+Without one the hub is for localhost and its one viewer is the owner, writing as ``cli``."""
 from __future__ import annotations
 
 import secrets
@@ -41,9 +32,7 @@ def client_name(login: str) -> str:
 
 
 def inbox_of(s: Session) -> str:
-    """Which inbox this viewer writes to. With no auth the hub serves the
-    person at the machine, who is the local writer like the IDE and the CLI,
-    not a remote contributor."""
+    """This viewer's inbox; with no auth the viewer is the person at the machine, a local writer like the CLI."""
     return "cli" if s is LOCAL else client_name(s.login)
 
 
@@ -124,8 +113,7 @@ def build_app(codoc_dir: str, *, static_dir: str | None = None, auth: AuthContex
         s = session(request)
         if s is None:
             return denied()
-        # Each connection polls the control files twice a second for as long as
-        # it is held, so opening them is a write of its own kind.
+        # A held connection polls the control files twice a second, so opening one is rate limited too.
         if rate_limiter is not None and not rate_limiter.allow(f"events:{s.login}"):
             return JSONResponse({"error": "rate limited"}, status_code=429)
         from sse_starlette.sse import EventSourceResponse
@@ -140,8 +128,7 @@ def build_app(codoc_dir: str, *, static_dir: str | None = None, auth: AuthContex
             return denied()
         if request.headers.get("x-codoc-csrf") is None:
             return JSONResponse({"error": "missing CSRF header"}, status_code=403)
-        # Every write wakes the daemon and fans out to every connected browser,
-        # so a flood is both a daemon DoS and a broadcast amplifier.
+        # Every write wakes the daemon and fans out to every browser: a flood is a DoS and an amplifier.
         if rate_limiter is not None and not rate_limiter.allow(s.login):
             return JSONResponse({"error": "rate limited"}, status_code=429)
         try:
@@ -186,9 +173,6 @@ def handle_message(cd: Path, s: Session, m: dict) -> JSONResponse:
         if not isinstance(subs, list) or not all(isinstance(x, dict) for x in subs):
             return JSONResponse({"error": "subs must be a list of submissions"}, status_code=400)
         if len(subs) > MAX_SUBS:
-            # The rate limit counts requests, so one POST is one request however
-            # much it carries. A settle is a few ops; anything of this size is
-            # not a person typing.
             return JSONResponse({"error": f"at most {MAX_SUBS} submissions per message"}, status_code=413)
         inbox.submit(cd, inbox_of(s), [Submission(
             cid=str(x.get("cid") or ""), kind=str(x.get("kind") or ""), target=dict(x.get("target") or {}),

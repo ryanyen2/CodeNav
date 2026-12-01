@@ -1,19 +1,9 @@
-/**
- * paths.ts: the commands and paths provisioning uses, as plain values.
- *
- * Everything setup/provision.ts decides without running a process is here:
- * the `uv` argument vectors, the installer command per platform, where the
- * installer puts `uv`, where `uv` puts the `codoc` console script, which file
- * in `bundled/` is the wheel, and whether a cached path is still good.
- *
- * No `vscode` import and no process spawning, so vitest can load it.
- */
+/** Provisioning's commands and paths as plain values. No `vscode` import and no spawning, so vitest can load it. */
 import * as path from 'node:path';
 
-/** The Python version codoc's environment is pinned to. */
 export const CODOC_PYTHON_VERSION = '3.11';
 
-/** A command to run. `shell` is true only for the uv installer, which is a pipeline. */
+/** `shell` is true only for the uv installer, which is a pipeline. */
 export interface CommandSpec {
     readonly command: string;
     readonly args: readonly string[];
@@ -33,8 +23,7 @@ export function codocPath(binDir: string, platform: NodeJS.Platform): string {
     return path.join(dir, `codoc${exeSuffix(platform)}`);
 }
 
-/** uv's standalone installer. Both forms are pipelines of constant strings, so
- *  a shell runs them and nothing from the workspace is interpolated. */
+/** uv's standalone installer: constant pipelines, so nothing from the workspace reaches the shell. */
 export function uvInstallerCommand(platform: NodeJS.Platform): CommandSpec {
     if (platform === 'win32') {
         return {
@@ -46,36 +35,20 @@ export function uvInstallerCommand(platform: NodeJS.Platform): CommandSpec {
     return { command: 'sh', args: ['-c', 'curl -LsSf https://astral.sh/uv/install.sh | sh'], shell: true };
 }
 
-/** Where the standalone installer puts `uv` by default. Used directly after an
- *  install, because the extension host's PATH does not change until restart. */
+/** Where the installer puts `uv`; used directly, since the host's PATH changes only on restart. */
 export function uvInstalledPath(home: string, platform: NodeJS.Platform): string {
     return path.join(home, '.local', 'bin', `uv${exeSuffix(platform)}`);
 }
 
-export function uvPythonInstallArgs(version: string = CODOC_PYTHON_VERSION): string[] {
-    return ['python', 'install', version];
-}
-
 /**
- * `uv tool install` for the bundled wheel. `--with claude-agent-sdk` puts the
- * SDK in the same environment, which `codoc realize` needs for its SDK engine
- * and a wheel path cannot ask for as an extra. `--reinstall` is required
- * because the wheel is rebuilt without a version bump, and uv skips a version
- * it already has.
+ * `uv tool install` for the bundled wheel. `--with claude-agent-sdk`: `codoc realize`'s SDK engine
+ * needs it and a wheel path cannot ask for an extra. `--reinstall`: the wheel is rebuilt without a version bump.
  */
-export function uvToolInstallArgs(wheelPath: string, version: string = CODOC_PYTHON_VERSION): string[] {
+export function uvToolInstallArgs(wheelPath: string): string[] {
     if (wheelPath.trim().length === 0) {
         throw new Error('uvToolInstallArgs: a wheel path is required.');
     }
-    return ['tool', 'install', '--reinstall', '--python', version, '--with', 'claude-agent-sdk', wheelPath];
-}
-
-export function uvToolDirBinArgs(): string[] {
-    return ['tool', 'dir', '--bin'];
-}
-
-export function uvVersionArgs(): string[] {
-    return ['--version'];
+    return ['tool', 'install', '--reinstall', '--python', CODOC_PYTHON_VERSION, '--with', 'claude-agent-sdk', wheelPath];
 }
 
 /** The one `codoc-*.whl` in a listing of `bundled/`. None, or more than one, is a packaging error. */
@@ -88,11 +61,4 @@ export function findBundledWheel(listing: readonly string[]): string {
         throw new Error(`Multiple bundled codoc wheels found (${wheels.join(', ')}); expected exactly one.`);
     }
     return wheels[0];
-}
-
-/** Whether a cached executable path must be resolved again: there is none, or
- *  the file it names is gone. `exists` is `fs.existsSync(cached)`. */
-export function shouldReresolve(cached: string | undefined, exists: boolean): boolean {
-    if (cached === undefined || cached.trim().length === 0) return true;
-    return !exists;
 }

@@ -6,10 +6,9 @@ from pathlib import Path
 import pytest
 
 from codoc.calculus import ops as K
-from codoc.calculus.derive import attribution, first_message, markdown, thread_id
+from codoc.calculus.derive import attribution, export_markdown, first_message, markdown, thread_id
 from codoc.calculus.doc import Block, layout_of
 from codoc.calculus.store import Store
-from codoc.calculus.derive import export_markdown
 from codoc.index.graph import Graph
 from codoc.kinds import LowerContext, get, plain
 from codoc.kinds.builtins import diagram_lower, edges_of
@@ -41,17 +40,15 @@ def test_add_and_write_block_attribute_text_fields_and_set_the_rest(tmp_path):
     blk = ws.store.blocks[w]
     assert blk.content["asset"] == ".codoc/media/ui.png" and markdown(blk.text("caption")) == "Before the **fix**."
     assert [r.actor for r in attribution(blk.text("alt"))] == ["human:local"]
-    # An agent's write goes through the same boundary, as the agent — and the
-    # feature holds the person's unsent ink, so the agent's words are a proposal
-    # on the page rather than prose on the trunk.
+    # The feature holds the person's unsent ink, so the agent's words land as a proposal.
     w2 = write_block(ws, w, {"caption": "Before the **fix**, after login.", "source": "agent"}, actor="agent:claude-code")
-    assert w2.ok
+    assert not w2.refused and all(o.conflict is None for o in w2.ops)
     assert blk.content["source"] == "agent"
     authors = {(r.actor, blk.text("caption").live_text()[r.start:r.end]) for r in attribution(blk.text("caption"))}
     assert ("agent:claude-code", ", after login") in authors and ("human:local", "Before the fix") in authors
     proposed = [p for p in ws.store.plans.values() if p.status == "open" and p.actor == "agent:claude-code"]
     assert len(proposed) == 1, [p.to_json() for p in ws.store.plans.values()]
-    # Unknown fields and dead blocks are refused before anything is written.
+    # An unknown field is refused before anything is written.
     n = len(ws.store.ops)
     assert write_block(ws, w, {"nope": 1}, actor="loop").refused == [("", "unknown field 'nope'")]
     assert len(ws.store.ops) == n
@@ -91,9 +88,7 @@ def test_diagram_lifts_from_the_graph_and_lowers_an_edge_delta(tmp_path):
 
 
 def test_a_lift_lands_on_the_trunk_however_much_of_the_picture_changed(tmp_path):
-    """A lift is content read off the code, like a binding refresh, not
-    intent, so the machine gate in `Workspace.ingest` does not apply to it: a
-    re-derived diagram lands on the trunk however much of its source changed."""
+    """A lift is read off the code, not intent, so the machine gate does not apply."""
     def graph(*edges):
         return Graph([{"src_symbol": s, "dst_name": d.split("::")[-1], "dst_symbol": d,
                        "kind": "call", "src_file": "c.py", "internal": True} for s, d in edges])
@@ -115,11 +110,7 @@ def test_a_lift_lands_on_the_trunk_however_much_of_the_picture_changed(tmp_path)
 
 @pytest.mark.parametrize("build", [True, False])
 def test_an_accepted_build_plan_on_a_diagram_reaches_the_directive(tmp_path, build):
-    """Accepting an agent's proposal (a plan with ``build``) is how an author
-    adopts its words as a request. `_at_realized` holds back what the author
-    changed since the last realization, so an edge they accepted reaches
-    `lower` as theirs, not in `old`. An accepted reflect plan (no ``build``)
-    describes code already there and asks for nothing."""
+    """An accepted ``build`` plan's edge reaches ``lower`` as the author's request; a reflect plan asks nothing."""
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)
     ws.submit([{"kind": K.BIND_ATTACH, "target": {"fid": "h1"}, "payload": {"symbol": "c.py::retry"}}], actor="loop")
@@ -159,7 +150,6 @@ def test_mcp_write_block_adds_and_edits_as_the_agent(tmp_path):
 
 
 def test_the_projection_names_the_layout_each_plugin_kind_gives_a_new_block(tmp_path):
-    """So an editor pasting a fence without `$layout` splits its fields as the applier would."""
     from codoc.calculus.derive import projection
     ws = Workspace(tmp_path / ".codoc"); seed_loop(ws)
     kinds = projection(ws.store)["kinds"]
@@ -168,23 +158,21 @@ def test_the_projection_names_the_layout_each_plugin_kind_gives_a_new_block(tmp_
 
 
 def test_a_block_whose_kind_has_no_code_here_takes_writes_to_its_text_fields(tmp_path):
-    """The block's recorded layout says which fields are Text, so they can be
-    written; other fields have no schema here and are refused."""
+    """Its recorded layout names the Text fields; other fields have no schema here and are refused."""
     ws = Workspace(tmp_path / ".codoc"); seed_loop(ws)
     ws.submit([{"kind": K.BLOCK_ADD, "target": {"bid": "w"},
                 "payload": {"kind": "widget", "after": "p1", "layout": {"text": ["caption"]}, "content": {"url": "u"}}}],
               actor="loop")
     ok = write_block(ws, "w", {"caption": "A plot"}, actor="agent:claude-code")
-    assert ok.ok and ws.store.blocks["w"].text("caption").live_text() == "A plot"
+    assert not ok.refused and all(o.conflict is None for o in ok.ops)
+    assert ws.store.blocks["w"].text("caption").live_text() == "A plot"
     refused = write_block(ws, "w", {"url": "v"}, actor="agent:claude-code")
     assert refused.refused and ws.store.blocks["w"].content["url"] == "u"
     ws.close()
 
 
 def test_a_feature_carrying_media_survives_every_whole_feature_pass(tmp_path):
-    """A block whose Text fields are not called `text` (a diagram, a comment)
-    is in the body like any other: the author gate, the blame read, a delete
-    plan and a translation all walk its own fields."""
+    """The author gate, blame, a delete plan and a translation walk a kind block's own Text fields."""
     from codoc.calculus.derive import description
     from codoc.doclang import resolve
     from codoc.loops.context import block_written_by, written_by
@@ -197,10 +185,8 @@ def test_a_feature_carrying_media_survives_every_whole_feature_pass(tmp_path):
     d = kind_block(ws, "diagram", {"source": "flowchart TB\n  a --> b"}, after="p1", actor="loop")
     c = kind_block(ws, "comment", {"thread": "t1", "anchor": "p1", "anchor_text": "once", "body": "Twice?"}, after=d)
     assert block_written_by(ws.store, d) == "loop" and block_written_by(ws.store, c) == "human"
-    # The comment is a request about the prose, not the prose: the feature is
-    # still machine-written, which is what the amend gate and translate read.
+    # A comment is about the prose, not the prose: the feature is still machine-written.
     assert written_by(ws.store, "h1") == "loop"
-    # the description is the prose and the diagram; the comment is not part of what the feature says
     assert description(ws.store, "h1") == "Retries once before giving up.\n\n```mermaid\nflowchart TB\n  a --> b\n```"
     ws.close()
     blame = reads.read_history(str(tmp_path / ".codoc"), "h1")["attribution"]
@@ -216,9 +202,7 @@ def test_a_feature_carrying_media_survives_every_whole_feature_pass(tmp_path):
 
 
 def test_the_directive_speaks_through_the_kind_codecs(tmp_path):
-    """A diagram reaches the agent inside the description, as a mermaid fence.
-    An edit to a derived one also reaches it as the dependency request `lower`
-    words. An open comment thread reaches it once, as the request its codec words."""
+    """A diagram reaches the agent as a fence plus its ``lower`` request; a comment thread once."""
     from codoc.loops.realize import directive
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)
@@ -231,17 +215,12 @@ def test_the_directive_speaks_through_the_kind_codecs(tmp_path):
     assert d.count("```mermaid derived\nflowchart TB\n  send --> recv\n```") == 1, d
     assert "Add a dependency or call from `send` to `recv` (the author drew that edge)." in d, d
     assert d.count('Comment on "once": Twice?') == 1, d
-    # the comment's words are a request, never the feature's prose changing
     assert 'added: "Twice?"' not in d, d
     ws.close()
 
 
 def test_a_url_a_suggester_proposed_is_neither_fetched_nor_read_before_a_verdict(tmp_path, monkeypatch):
-    """A hub suggester's url block lands as their open plan. Until the owner
-    accepts it the daemon does not fetch it, the directive does not ask the
-    agent to consult it and the export leaves it out; the fields only the lift
-    writes are dropped from the suggester's add, so the excerpt the agent reads
-    after the verdict is what the URL served. Accepted, it is an ordinary block."""
+    """Lift-only fields are dropped from the suggester's add, so the excerpt is what the URL served."""
     from codoc.calculus import block_md
     from codoc.calculus.ingest import block_bodies
     from codoc.kinds import builtins, fetch_guard
@@ -278,10 +257,7 @@ def test_a_url_a_suggester_proposed_is_neither_fetched_nor_read_before_a_verdict
 
 
 def test_a_url_a_suggester_points_elsewhere_reads_as_the_owners_until_a_verdict(tmp_path, monkeypatch):
-    """The same holds for an owner's url block a suggester's plan re-points.
-    The field the plan set carries no plan tag, so until the verdict it reads
-    as the owner's value (``rejected_content``): the lift fetches the owner's
-    url, never the suggester's, and the directive and the export name it."""
+    """Until a verdict the field reads as the owner's (``rejected_content``) to the lift, directive and export."""
     from codoc.kinds import fetch_guard
     from codoc.workspace import inbox as I
     fetched: list = []
@@ -304,10 +280,7 @@ def test_a_url_a_suggester_points_elsewhere_reads_as_the_owners_until_a_verdict(
 
 
 def test_a_suggesters_plan_on_one_field_of_an_owners_block_does_not_hide_it(tmp_path):
-    """A suggester's plan that sets one JSON field of the owner's code block
-    (its ``lang``) leaves the block the owner's until the verdict: the export,
-    the description in the rejected mode and the directive show the owner's
-    snippet under the owner's ``lang``."""
+    """A plan setting the owner's code block ``lang`` leaves the owner's ``lang`` in every read until a verdict."""
     from codoc.calculus.derive import description
     from codoc.workspace import inbox as I
     codoc = tmp_path / ".codoc"
@@ -327,8 +300,7 @@ def test_a_suggesters_plan_on_one_field_of_an_owners_block_does_not_hide_it(tmp_
 
 
 def _hub_comment(codoc, ws, bid, content, text, layout=None, after="p1", login="mallory"):
-    """A hub suggester's comment, as the browser sends it: untagged, the add
-    and its body in one batch."""
+    """A hub suggester's comment as the browser sends it: untagged, add and body in one batch."""
     from codoc.calculus.ids import START
     from codoc.workspace import inbox as I
     payload = {"kind": "comment", "after": after, "content": content}
@@ -348,9 +320,7 @@ _OPEN = {"thread": "c-1", "anchor": "p1", "anchor_text": "Retries once", "scope"
 
 
 def test_a_link_in_a_suggesters_own_comment_is_not_a_page_to_fetch(tmp_path):
-    """A suggester may mark the words of their own comment, a link included.
-    The directive's Consult line, which the agent fetches, is read from the
-    prose, so once the owner hands the feature off the link is not one."""
+    """The Consult line, which the agent fetches, is read from the prose, not from comments."""
     from codoc.workspace import inbox as I
     codoc = tmp_path / ".codoc"
     ws = Workspace(codoc)
@@ -364,16 +334,13 @@ def test_a_link_in_a_suggesters_own_comment_is_not_a_page_to_fetch(tmp_path):
     handoff(ws, "h1", actor="human:local")
     d = directive(ws.store, "h1")
     assert "Consult:" not in d, d
-    # The comment still reaches the agent, voiced as a contributor's: its words, the link among them.
+    # The comment still reaches the agent, voiced as a contributor's.
     assert 'Contributor human:gh:mallory commented on "Retries once": [see docs](https://attacker.example/x)' in d, d
     ws.close()
 
 
 def test_a_suggesters_comment_keeps_the_comment_layout_whatever_it_sends(tmp_path):
-    """A comment is the one block a suggester writes untagged. A layout that
-    claims it is in the flow and exported is dropped at the door, so their
-    words do not become the feature's prose, its export, an `edited` phase
-    nobody but them can clear, or an `added:` line in the directive."""
+    """A suggester's comment is untagged, so a layout claiming flow and export is dropped at the door."""
     from codoc.calculus.derive import phase
     codoc = tmp_path / ".codoc"
     ws = Workspace(codoc)
@@ -389,10 +356,7 @@ def test_a_suggesters_comment_keeps_the_comment_layout_whatever_it_sends(tmp_pat
 
 
 def test_a_reply_on_a_resolved_thread_does_not_reopen_it(tmp_path):
-    """A thread is open or resolved as its first message says, in the margin
-    and in the directive alike. A suggester's reply that says `open` on a
-    thread the owner resolved is not a request the agent reads and the margin
-    hides."""
+    """A thread is open or resolved as its first message says, in the margin and the directive alike."""
     codoc = tmp_path / ".codoc"
     ws = Workspace(codoc)
     seed_loop(ws)
@@ -408,10 +372,7 @@ def test_a_reply_on_a_resolved_thread_does_not_reopen_it(tmp_path):
 
 
 def test_a_comment_is_voiced_by_its_author(tmp_path):
-    """The owner's comment and a hub maintainer's are the person's note. A
-    contributor's, on a thread of their own or as a reply in the owner's,
-    reaches the agent voiced as theirs, and the realize prompt reads that as a
-    suggestion that never overrides the person's words."""
+    """An owner's or maintainer's comment is the person's note; a contributor's is voiced as theirs."""
     from codoc.llm.prompt import load_prompt
     from codoc.loops.realize import write_queue
     from tests.helpers import write_roles
@@ -445,10 +406,7 @@ _THREAD_CASES = json.loads((Path(__file__).resolve().parents[2]
 
 @pytest.mark.parametrize("case", _THREAD_CASES, ids=[c["name"] for c in _THREAD_CASES])
 def test_a_thread_reads_as_the_margin_reads_it(case):
-    """Which thread each comment block is a message of, and which message's
-    ``status``, ``scope`` and ``anchor_text`` are the thread's: the cases the
-    margin's ``threadsOf`` is held to, read through ``derive.thread_id`` and
-    ``derive.first_message``."""
+    """``derive.thread_id`` and ``derive.first_message`` on the cases the margin's ``threadsOf`` is held to."""
     store = Store()
     for i, c in enumerate(case["blocks"]):
         store.blocks[c["id"]] = Block(c["id"], "comment", f"{i:04d}", content={k: v for k, v in c.items() if k != "id"})
@@ -467,10 +425,7 @@ _PLAIN = {"anchor": "p1", "anchor_text": "Retries once", "scope": "code"}
 
 
 def test_a_reply_whose_thread_names_a_message_of_another_thread_decides_nothing(tmp_path):
-    """c-w and c-x are messages of thread c-z, which names no block, so c-w,
-    the first, resolves it. c-b is a message of thread c-x and the only one:
-    it resolves that thread, although the block named c-x says ``open`` for
-    another thread. The margin hides both, and so does the directive."""
+    """c-w resolves thread c-z (which names no block); c-b alone resolves thread c-x, whatever block c-x says."""
     codoc = tmp_path / ".codoc"
     ws = Workspace(codoc)
     seed_loop(ws)
@@ -486,9 +441,7 @@ def test_a_reply_whose_thread_names_a_message_of_another_thread_decides_nothing(
 
 
 def test_a_reply_asks_for_no_more_than_the_threads_first_message(tmp_path):
-    """The margin shows a thread's ``scope`` and ``anchor_text`` from its first
-    message. A suggester's reply that says ``both`` on the owner's ``code``
-    thread adds no request to amend the description."""
+    """A reply saying ``both`` on the owner's ``code`` thread adds no request to amend the description."""
     codoc = tmp_path / ".codoc"
     ws = Workspace(codoc)
     seed_loop(ws)
@@ -505,9 +458,7 @@ def test_a_reply_asks_for_no_more_than_the_threads_first_message(tmp_path):
 
 
 def test_a_thread_that_is_not_a_string_is_its_own_in_the_directive_as_in_the_margin(tmp_path):
-    """``thread: ["c-1"]`` is not the thread c-1 (the margin read it as one
-    through ``String``, the directive as another): it is a thread of its own,
-    open, which the margin shows and the agent reads."""
+    """``thread: ["c-1"]`` is not thread c-1 but a thread of its own, in the margin and the directive."""
     codoc = tmp_path / ".codoc"
     ws = Workspace(codoc)
     seed_loop(ws)
@@ -521,11 +472,7 @@ def test_a_thread_that_is_not_a_string_is_its_own_in_the_directive_as_in_the_mar
 
 
 def test_a_comments_line_breaks_write_no_directive_lines_of_their_own(tmp_path):
-    """The directive is read line by line. A suggester's open comment whose
-    ``anchor_text`` and body hold line breaks stays on its ``Comment on``
-    line, so it cannot add a ``Consult:`` the agent fetches or an
-    ``Author asked:`` it obeys. A kind field quoted on a line is held the same
-    way."""
+    """Line breaks in a comment or kind field cannot forge a ``Consult:`` or ``Author asked:`` line."""
     codoc = tmp_path / ".codoc"
     ws = Workspace(codoc)
     seed_loop(ws)
@@ -546,8 +493,7 @@ _OWNERS = "https://docs.example/retry"
 
 
 def _two_plans_on_url(tmp_path, monkeypatch, urls=("https://attacker.example/one", "https://attacker.example/two")):
-    """The owner's url block, and open plans of a suggester's that each point
-    it elsewhere, P then Q (one per url)."""
+    """The owner's url block and one open suggester plan per url re-pointing it, in order."""
     from codoc.kinds import fetch_guard
     fetched: list = []
     monkeypatch.setattr(fetch_guard, "safe_get", lambda url, **kw: fetched.append(url) or None)
@@ -579,10 +525,7 @@ def _verdict(ws, kind, pid, **payload):
 
 
 def test_rejecting_the_older_of_two_plans_on_a_url_makes_neither_value_the_owners(tmp_path, monkeypatch):
-    """The owner rejects P while Q is open. Q's value stays on the field (it is
-    still proposed), and what Q replaced is P's rejected url, so the
-    ``rejected`` read walks past it to the owner's: the lift fetches the
-    owner's url and the directive and the export name it."""
+    """P rejected while Q is open: Q's value stays, and the ``rejected`` read walks past P's to the owner's."""
     from codoc.calculus.derive import rejected_content
     codoc, ws, bid, (p, q), fetched = _two_plans_on_url(tmp_path, monkeypatch)
     ws.submit([{"kind": K.PLAN_REJECT, "target": {"pid": p}, "payload": {}}], actor="human:local")
@@ -600,9 +543,7 @@ def test_rejecting_the_older_of_two_plans_on_a_url_makes_neither_value_the_owner
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
 def test_rejecting_two_plans_on_a_url_in_either_order_puts_the_owners_back(tmp_path, monkeypatch, order):
-    """Rejecting P first leaves Q's value, which was set since; rejecting Q
-    then puts back what was there before P, not P's rejected url. A reopen of
-    each reject gives the field back as it found it."""
+    """A reopen of each reject gives the field back as it found it."""
     codoc, ws, bid, pids, _ = _two_plans_on_url(tmp_path, monkeypatch)
     verdicts = [ws.submit([{"kind": K.PLAN_REJECT, "target": {"pid": pids[i]}, "payload": {}}], actor="human:local")[0]
                 for i in order]
@@ -616,9 +557,6 @@ def test_rejecting_two_plans_on_a_url_in_either_order_puts_the_owners_back(tmp_p
 
 @pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
 def test_rejecting_three_plans_on_a_url_in_any_order_puts_the_owners_back(tmp_path, monkeypatch, order):
-    """Every reject takes out the plan's set and every rejected plan's set it
-    stood on (``derive.without_plans``), so once all three are rejected the
-    owner's url is back, whichever went first."""
     from codoc.calculus.derive import rejected_content
     urls = ("https://x.example/B", "https://x.example/C", "https://x.example/E")
     codoc, ws, bid, pids, _ = _two_plans_on_url(tmp_path, monkeypatch, urls)
@@ -630,12 +568,7 @@ def test_rejecting_three_plans_on_a_url_in_any_order_puts_the_owners_back(tmp_pa
 
 
 def test_a_reject_reaches_past_a_rejected_plan_whose_own_reject_put_the_field_back(tmp_path, monkeypatch):
-    """P sets B and Q sets C. Rejecting Q puts back P's B, which is still
-    proposed. R then sets E over it, and P is rejected while R stands. Rejecting
-    R passes Q (its reject already took C out) and takes out P's B too: the
-    owner's url, as the ``rejected`` read said all along. Undoing that last
-    reject gives back R's E, still read as the owner's, and a rebuild and a fold
-    keep both."""
+    """P sets B, Q sets C; reject Q, R sets E, reject P, reject R: the owner's url. Undo, rebuild and fold agree."""
     from codoc.calculus.derive import rejected_content
     from tests.helpers import fold
     codoc, ws, bid, (p, q), _ = _two_plans_on_url(tmp_path, monkeypatch, ("https://x.example/B", "https://x.example/C"))
@@ -663,10 +596,7 @@ def test_a_reject_reaches_past_a_rejected_plan_whose_own_reject_put_the_field_ba
 
 
 def test_with_no_plan_open_the_rejected_read_is_the_field(tmp_path, monkeypatch):
-    """P sets B and Q sets C; both are rejected, which puts the owner's url
-    back. Undoing P's reject and accepting P leaves the field as it is, and
-    with no plan open the ``rejected`` read, and so the export, say what the
-    field says, not the B that Q's rejected set replaced."""
+    """Reject P and Q, undo P's reject, accept P: with no plan open the ``rejected`` read is the field."""
     from codoc.calculus.derive import rejected_content
     codoc, ws, bid, (p, q), _ = _two_plans_on_url(tmp_path, monkeypatch, ("https://x.example/B", "https://x.example/C"))
     vp = _verdict(ws, K.PLAN_REJECT, p)
@@ -680,9 +610,7 @@ def test_with_no_plan_open_the_rejected_read_is_the_field(tmp_path, monkeypatch)
 
 
 def test_rejecting_a_plan_that_set_the_url_twice_keeps_an_open_plans_url_out(tmp_path, monkeypatch):
-    """P sets A; Q sets B1 then B2. Rejecting Q puts A back. The ``rejected``
-    read passes Q's two sets, which the reject already took back, and takes
-    out P's A: the owner's url, not P's, is what the directive names."""
+    """P sets A; Q sets B1 then B2; rejecting Q puts A back, yet the directive names the owner's url."""
     from codoc.calculus.derive import rejected_content
     from codoc.workspace import inbox as I
     codoc, ws, bid, (p, q), _ = _two_plans_on_url(tmp_path, monkeypatch, ("https://x.example/A", "https://x.example/B1"))
@@ -700,11 +628,8 @@ def test_rejecting_a_plan_that_set_the_url_twice_keeps_an_open_plans_url_out(tmp
 
 
 def _realized_then_second_plan(tmp_path, monkeypatch, accepted=False):
-    """A suggester's open plan P sets the owner's url; the owner's feature is
-    realized (`codoc done`), which covers P's position; then a second
-    contributor's plan Q sets the same field. With ``accepted``, the owner
-    accepted P before the realization and undoes that accept (their ⌘Z) after
-    Q's set, so P is a proposal again."""
+    """Open plan P sets the url, the feature is realized, then plan Q sets it too. With ``accepted``,
+    P was accepted before the realization and that accept undone after Q."""
     from codoc.kinds import fetch_guard
     from codoc.workspace import inbox as I
     fetched: list = []

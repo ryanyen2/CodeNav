@@ -1,8 +1,5 @@
 // @vitest-environment jsdom
-/**
- * The block kinds and the gestures that make and change them, each driven
- * through the mounted editor and checked by the ops it recorded.
- */
+// The block kinds and the gestures that make and change them, checked by the ops recorded.
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ProjectedBlock, Projection } from '../../../web/calc/projection';
@@ -232,8 +229,7 @@ describe('Backspace at the start of a heading', () => {
         ['owns code', [block('f', 'heading', 'F'), block('p', 'paragraph', 'x')],
          { bindings: { by_feature: { f: ['a.py::f'] } } }],
         ['has a child heading', [block('f', 'heading', 'Theme'), block('c', 'heading', 'Child', 2)], {}],
-        // Edited ranks above queued and proposed, so the phase alone would let this one go
-        // mid-build or with a plan waiting.
+        // Edited outranks queued and proposed, so the phase alone would let this one go.
         ['is edited with work in flight', [block('f', 'heading', 'New'), block('p', 'paragraph', 'x')],
          { phases: { f: 'edited' }, in_flight: ['f'] }],
         ['is proposed', [block('f', 'heading', 'New'), block('p', 'paragraph', 'x')], { phases: { f: 'proposed' } }],

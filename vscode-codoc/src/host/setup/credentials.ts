@@ -1,13 +1,6 @@
 /**
- * credentials.ts: the setup step that picks the LLM provider.
- *
- * The person chooses one of three: Claude Code, which reuses their existing
- * login and needs no key, an OpenAI API key, or an Anthropic API key.
- * Dismissing the picker selects Claude Code. The choice, and the key when
- * there is one, is written to the repository-root `.env`, which is where every
- * codoc process reads it from (setup/env-file.ts). Before a key is written,
- * `.env` is added to `.gitignore` unless git already ignores it. The key is
- * never passed on a command line.
+ * The setup step that picks the LLM provider: Claude Code (no key), or an OpenAI or Anthropic key.
+ * The choice goes to `.env` (setup/env-file.ts), never onto a command line.
  */
 import * as vscode from 'vscode';
 import * as cp from 'node:child_process';
@@ -24,9 +17,7 @@ const CLAUDE_BILLING_CAVEAT =
 
 const CLAUDE_BILLING_URL = 'https://support.claude.com/en/articles/11145838-using-claude-code-with-your-pro-or-max-plan';
 
-/** Whether the `claude` CLI is on PATH and answers `--version` within five
- *  seconds. It does not check that the person is logged in; a failed login
- *  shows up when codoc first calls the model. */
+/** Whether `claude --version` answers within 5s. Login is not checked; the first model call shows it. */
 function claudeCliPresent(): Promise<boolean> {
     return new Promise<boolean>(resolve => {
         let child: cp.ChildProcess;
@@ -45,8 +36,7 @@ function claudeCliPresent(): Promise<boolean> {
     });
 }
 
-/** Merge `vars` into the repository-root `.env`, creating it if absent. The
- *  write is a rename, so a process reading the file never sees half of it. */
+/** Merge `vars` into `.env` by a rename, so no process reads half a file. */
 function writeEnvVars(rootDir: string, vars: Record<string, string>): void {
     const target = path.join(rootDir, '.env');
     let existing = '';
@@ -71,11 +61,7 @@ function validateKey(prefix: string, label: string): (value: string) => string |
     };
 }
 
-/**
- * Ask which provider to use and write the answer to `.env`. When the person
- * picks an API-key provider and then dismisses the key prompt, nothing is
- * written and setup carries on without a provider.
- */
+/** Ask for a provider and write it to `.env`. Dismissing the key prompt writes nothing. */
 export async function bootstrapCredentials(rootDir: string): Promise<void> {
     const claudeAvailable = await claudeCliPresent();
 

@@ -1,7 +1,5 @@
-"""Properties of the applier: verdicts and undo resolve by identity under
-concurrent structure; a conflict never moves the state; un-applying a suffix
-reads as replaying the prefix (``test_unapply_suffix_equals_prefix_replay``
-says exactly what is compared)."""
+"""Properties of the applier: verdicts and undo resolve by identity under concurrent
+structure, a conflict never moves the state, un-applying a suffix reads as the prefix."""
 import copy
 import random
 
@@ -270,10 +268,8 @@ AGENT = "agent:x"
 
 
 def plan_op(rng: random.Random, m: Mint, s: Store, step: int, undos: bool) -> Op:
-    """Plan work: open a plan, insert words under it, take some back and give
-    some back, propose a cut or a kind, level or field change, and decide it.
-    With ``undos``, also reopen a verdict or redo one through the inverses
-    recorded on the log."""
+    """Plan work: open, write, take back and give back, propose a cut or a set, decide.
+    With ``undos``, also reopen or redo a verdict through the recorded inverses."""
     if undos and rng.random() < 0.15:
         last = {o.target["pid"]: o for o in s.ops if o.kind in K.TURNS and o.conflict is None and o.inverse}
         if last:
@@ -399,11 +395,9 @@ def soup(seed: int, steps: int, plans: bool = False) -> Store:
 @pytest.mark.parametrize("plans", [False, True])
 @pytest.mark.parametrize("seed", range(25))
 def test_unapply_suffix_equals_prefix_replay(seed, plans):
-    """Applying the recorded inverses of the last ops, newest first, gives what
-    a reader sees after replaying the ops before them (``live_view``) and the
-    same bindings. Not the same store: undo kills what the suffix minted rather
-    than un-minting it, and a mark may come back as touching pieces with dead
-    characters between them."""
+    """The last ops' inverses, newest first, give what a reader sees after replaying the
+    prefix (``live_view``) and the same bindings; not the same store, since undo kills
+    rather than un-mints."""
     s = soup(seed, 220, plans)
     if plans:
         assert any(o.kind in (K.PLAN_ACCEPT, K.PLAN_REJECT) and o.conflict is None for o in s.ops)
@@ -425,10 +419,8 @@ def test_unapply_suffix_equals_prefix_replay(seed, plans):
 
 
 def live_view(store: Store):
-    """What a reader sees: each live block's id, kind, level, live text and
-    JSON fields, in order, and for each mark kind and attrs the live
-    characters it covers. How a mark is cut into pieces is left out: two
-    touching pieces render as ``**a****b**``, which parses back to one mark."""
+    """Live blocks with their fields, and per mark kind and attrs the live characters it
+    covers; how a mark is cut into pieces is left out."""
     from codoc.calculus.derive import live_spans
     out = []
     for b in store.ordered():
@@ -469,13 +461,8 @@ def test_conflict_never_moves_the_state_fuzz():
 
 @pytest.mark.parametrize("seed", range(16))
 def test_a_verdict_then_its_reopen_is_the_document_before_it_fuzzed(seed):
-    """Undoing a verdict straight after it gives back the exact state before
-    it, tombstones included, and redoing it gives a reader what the verdict
-    did. The plans insert, take back and give back their own words and change
-    kinds, levels and fields: the cases whose order a record by category lost.
-    Headings made prose and back with code bound between are the case where a
-    feature leaves and comes back, and what the block kept of its code then is
-    state the reopen gives back too (seeds 7, 11 and 15 caught that)."""
+    """Undoing a verdict straight after it gives back the exact state, tombstones and
+    kept code included (seeds 7, 11 and 15 caught that); a redo reads as the verdict."""
     rng = random.Random(seed)
     m, s = Mint(), Store()
     heading(m, s, "h1", "Root")
@@ -504,12 +491,8 @@ def test_a_verdict_then_its_reopen_is_the_document_before_it_fuzzed(seed):
 
 @pytest.mark.parametrize("seed", [13, 15, 21, 29, 38])
 def test_a_fold_then_the_rest_of_the_log_replays_to_the_live_store(seed):
-    """Fold a prefix that leaves no plan in flight across the cut (none open
-    at it, none answered or reopened after it: what `settled_prefix` keeps
-    to), replay the rest as recorded, and get the same store. Nothing replayed
-    after the cut needs an op the fold archived. A cut with a plan in flight
-    across it cannot be folded at all: a verdict after it judges the plan's
-    ops, which the fold would take."""
+    """Fold a prefix with no plan in flight across the cut (`settled_prefix`), replay
+    the rest as recorded, and get the same store."""
     rng = random.Random(seed)
     m, s = Mint(), Store()
     heading(m, s, "h1", "Root")
@@ -535,11 +518,8 @@ def test_a_fold_then_the_rest_of_the_log_replays_to_the_live_store(seed):
 
 
 def _fold_soup_op(rng: random.Random, m: Mint, s: Store, step: int) -> Op:
-    """`random_op`, plus plans on any heading, so a fold can stop part way,
-    and moves under them, so "their move stands" meets a fold. Headings are
-    made prose and back and code is bound, on the trunk and in plans, and the
-    newest op is undone under its own plan as the drain tags a suggester's
-    ⌘Z, so a feature leaving and coming back meets a verdict and a fold."""
+    """`random_op` plus plans and moves on any heading, kind flips, binds, and a
+    suggester's ⌘Z under its own plan, so each meets a verdict and a fold."""
     if not s.open_plans and rng.random() < 0.3:
         target = rng.choice(s.headings()).id
         return m.op(K.PLAN_OPEN, {"pid": f"Q{step}"}, {"kind": "edit", "target": target}, actor=AGENT)
@@ -572,11 +552,8 @@ def _code_on_live_headings(s: Store) -> bool:
 
 @pytest.mark.parametrize("seed", [5, 14, 20, 32])
 def test_a_folded_store_goes_on_as_the_unfolded_one(seed):
-    """Fold at `settled_prefix` mid-run, then send the same ops to the folded
-    store and to the unfolded one: each applies or conflicts alike and leaves
-    the same state. Undo reads only the folded store's inverses, and a fold's
-    ops have none. The folded log rebuilt from its records, which is what the
-    next fold replays, is the folded store."""
+    """After a mid-run fold, the same ops apply or conflict alike on the folded and the
+    unfolded store, and the folded log rebuilds to the folded store."""
     rng, clock = random.Random(seed), Clock()
     m, s = Mint(f"s{seed}", "human:a", clock), Store()
     heading(m, s, "h1", "Root")
@@ -608,10 +585,8 @@ def test_a_folded_store_goes_on_as_the_unfolded_one(seed):
 
 
 def test_a_fold_carries_the_code_a_reopen_kept_on_a_dead_heading():
-    """A reject took code off a block a plan made a heading, the block died as
-    prose, and a reopen made it a heading while dead, which keeps that code on
-    the block. The plan is then accepted and the log folded. The delete's undo
-    re-attaches the code on the folded store as on the unfolded one."""
+    """A reopen made a dead block a heading, keeping its code on the block; after an
+    accept and a fold, the delete's undo re-attaches it as on the unfolded store."""
     clock = Clock()
     m, s = Mint("s", "human:a", clock), Store()
     heading(m, s, "h1", "Root")
@@ -672,10 +647,8 @@ def test_rejecting_every_plan_on_a_field_in_any_order_restores_it_fuzz(seed):
 
 @pytest.mark.parametrize("seed", range(200))
 def test_rejecting_every_plan_on_a_kind_or_level_in_any_order_restores_it_fuzz(seed):
-    """Several plans set one block's kind and level, interleaved, some rejected
-    on the way. Rejecting the rest in any order leaves the kind, the level and
-    the code from before any of them, as it does a JSON field: two plans whose
-    kind sets cancel are not undone into a kind neither started from."""
+    """Several plans set one block's kind and level; rejecting all in any order gives
+    back the kind, level and code from before any of them."""
     from codoc.calculus.doc import BULLET, NUMBERED
     rng = random.Random(seed)
     m, s = Mint(f"k{seed}"), Store()
@@ -770,10 +743,8 @@ def test_an_accepted_plans_value_is_a_proposal_again_when_the_accept_is_undone_a
 
 
 def test_a_realization_does_not_let_the_walk_pass_the_owners_set_to_an_older_plans():
-    """The owner set the field back to A by hand over open P's A, and the
-    feature was realized. The owner's sets are not pruned while P's older
-    entry stays, so the walk stops at the owner's A: the ``rejected`` read and
-    rejecting both plans give A, not the O from before P."""
+    """The owner set A by hand over open P's A and the feature was realized: the walk
+    stops at the owner's A, not the O from before P."""
     from codoc.calculus.derive import rejected_content
     m, s = _note_plans("owner")
     assert rejected_content(s, s.blocks["p1"])["note"] == "A"
@@ -784,10 +755,8 @@ def test_a_realization_does_not_let_the_walk_pass_the_owners_set_to_an_older_pla
 
 
 def test_rejecting_a_plan_that_unbound_a_heading_gives_the_code_back_past_two_rejected_sets_that_cancel():
-    """X made the heading prose and Y made it a heading again; both were
-    rejected, then code was bound and the log folded. Q makes it prose and is
-    rejected: the walk passes Q, Y and X, and the code Q took off comes back,
-    on the unfolded store as on the folded one, which no longer has X and Y."""
+    """Rejected X and Y cancel, code is bound, the log folded; rejecting Q (prose) gives
+    the code back on the folded store as on the unfolded one."""
     clock = Clock()
     m, s = Mint("c", clock=clock), Store()
     heading(m, s, "h1", "Root")
@@ -858,12 +827,9 @@ def test_the_owners_binding_survives_rejecting_every_plan_after_a_plan_bound_it_
 
 @pytest.mark.parametrize("seed", range(200))
 def test_rejecting_every_plan_that_binds_code_or_changes_a_kind_restores_the_code_fuzz(seed):
-    """Plans make a bound heading another kind and back and bind code to it,
-    interleaved, some decided on the way; with ``trunk``, the person changes the
-    kind and binds and unbinds code too. Every verdict's reopen gives back the
-    exact state before it, code sits only on live headings, and a rebuild and a
-    fold give the same store. Rejecting the rest in any order, when only plans
-    and their rejects touched the heading, gives back its kind, level and code."""
+    """Plans (and with ``trunk`` the person) flip a bound heading's kind and bind code:
+    every reopen restores the exact state, code sits only on live headings, rebuild and
+    fold agree, and rejecting every plan gives back the kind, level and code."""
     from codoc.calculus.doc import BULLET
     for trunk in (False, True):
         rng, clock = random.Random(seed), Clock()

@@ -1,15 +1,5 @@
-/**
- * harness.ts — a real editor to drive in jsdom, and what to check afterwards.
- *
- * `mount` runs `mountEditor` over a small projection and returns the view, the
- * shadows, and everything the editor submitted. The gestures here are what a
- * browser delivers: `key` dispatches a keydown through ProseMirror's own
- * handlers, `typeText` dispatches the transaction `readDOMChange` would, and
- * `paste` goes through `handlePaste`. `shadowFaults` is the invariant every
- * test ends on: each block's shadow says what the page says.
- *
- * A test file that imports this needs `@vitest-environment jsdom`.
- */
+// A real editor to drive in jsdom (needs `@vitest-environment jsdom`), the gestures a browser
+// delivers, and `shadowFaults`, the invariant every test ends on.
 import { Fragment, Slice, type Node as PMNode } from '@tiptap/pm/model';
 import { TextSelection, type EditorState } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
@@ -41,8 +31,7 @@ if (!Range.prototype.getClientRects) {
     Range.prototype.getBoundingClientRect = () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 } as DOMRect);
 }
 HTMLElement.prototype.scrollIntoView = () => undefined;
-// ProseMirror's mousedown asks which element is under the pointer. No layout
-// here, so there is none, and it treats that as a click outside the text.
+// No layout here, so ProseMirror's mousedown would treat every press as outside the text.
 document.elementFromPoint = () => null;
 
 // ── fixtures ────────────────────────────────────────────────────────────────
@@ -55,8 +44,7 @@ export function block(id: string, kind: string, text: string, level = 1, head = 
                                          spans: [] }, ...extra } };
 }
 
-/** A projected paragraph built from runs, so a projection can keep the
- *  identity of characters the page already has. */
+/** A projected paragraph from runs, to keep the identity of characters the page has. */
 export function para(id: string, head: number, parts: Array<[string, { op: string; actor: string; k0?: number; plan?: string | null }]>): ProjectedBlock {
     let at = 0;
     const runs = parts.map(([text, r]) => {
@@ -80,9 +68,7 @@ export interface Mounted {
     handle: EditorHandle;
     view: EditorView;
     shadows: Map<string, Shadow>;
-    /** Every submission the editor has sent, in order. */
     submitted: Submission[];
-    /** Every refusal the editor has reported. */
     conflicts: string[];
     proj: Projection;
     container: HTMLElement;
@@ -90,10 +76,8 @@ export interface Mounted {
 
 const live: Mounted[] = [];
 
-/** Flush and take down every editor mounted since the last call. A test that
- *  types without flushing leaves the outbox's settle timer running, and one
- *  that fires after the test file's environment is gone throws
- *  `window is not defined`. Runs after every test of a file that imports this. */
+/** Flush and take down every mounted editor, or a settle timer firing after the environment
+ *  is gone throws `window is not defined`. */
 export function unmountAll(): void {
     for (const m of live.splice(0)) {
         m.handle.flush();
@@ -133,7 +117,7 @@ export function posIn(view: EditorView, bid: string, off = 0): number {
     return p;
 }
 
-/** Each way a block's shadow disagrees with the page. Empty when they agree. */
+/** Each way a block's shadow disagrees with the page. */
 export function shadowFaults(m: Mounted): string[] {
     const faults: string[] = [];
     const seen = new Set<string>();
@@ -156,7 +140,7 @@ export function shadowFaults(m: Mounted): string[] {
 export const select = (view: EditorView, from: number, to = from): void =>
     view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
 
-/** A keydown on the editor. Returns whether a handler took it. */
+/** A keydown on the editor; whether a handler took it. */
 export function key(view: EditorView, name: string, code: number, init: KeyboardEventInit = {}): boolean {
     const ev = new window.KeyboardEvent('keydown', { key: name, keyCode: code, bubbles: true, cancelable: true, ...init } as KeyboardEventInit);
     view.dom.dispatchEvent(ev);
@@ -166,8 +150,7 @@ export function key(view: EditorView, name: string, code: number, init: Keyboard
 /** Typed text over the selection, as `readDOMChange` dispatches it. */
 export const typeText = (view: EditorView, text: string): void => view.dispatch(view.state.tr.insertText(text));
 
-/** Paste one block per string. Returns whether the editor's `handlePaste`
- *  took it; when it did not, ProseMirror's default paste runs. */
+/** Paste one block per string; whether `handlePaste` took it (else the default paste runs). */
 export function paste(m: Mounted, paras: string[], headingFirst = false): boolean {
     const schema = m.view.state.schema;
     const nodes = paras.map((t, i) => (headingFirst && i === 0 ? schema.nodes.heading : schema.nodes.paragraph)
@@ -175,8 +158,7 @@ export function paste(m: Mounted, paras: string[], headingFirst = false): boolea
     return pasteSlice(m, new Slice(Fragment.from(nodes), 1, 1));
 }
 
-/** A paste whose clipboard holds `plain` (and `html`), with the slice
- *  ProseMirror parses from plain text: one paragraph per line. */
+/** A paste of `plain` (and `html`), with the slice ProseMirror parses from it: a paragraph per line. */
 export function pasteText(m: Mounted, plain: string, html = ''): boolean {
     const schema = m.view.state.schema;
     const nodes = plain.split(/\r?\n+/).map(l => schema.nodes.paragraph.create(null, l ? schema.text(l) : undefined));
@@ -196,8 +178,7 @@ export function perform(m: Mounted, command: (state: EditorState, env: Env) => G
     if (g) m.view.dispatch(g.tr);
 }
 
-/** Type `marker` at the start of block `bid`, then a space through the input
- *  rules, as the keystroke would. Returns whether a rule took the space. */
+/** Type `marker` at the start of `bid`, then a space through the input rules; whether one took it. */
 export function typeRule(view: EditorView, bid: string, marker: string): boolean {
     select(view, posIn(view, bid, 0));
     typeText(view, marker);

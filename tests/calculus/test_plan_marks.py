@@ -62,10 +62,8 @@ def test_rejected_read_mode_does_not_resurrect_a_rejected_plans_mark(tmp_path):
 
 
 def test_a_proposed_bold_does_not_grow_over_what_the_person_types_at_its_edge(tmp_path):
-    """I2's growth is a rule about the document's own marks. A proposal is a
-    record beside them, so typing at its edge does not silently widen what the
-    person is being asked to answer — and accepting it afterwards bolds what was
-    proposed, not what was proposed plus what they typed."""
+    """I2's growth is about the document's own marks: typing at a proposal's edge does
+    not widen what the person is asked to answer."""
     ws = Workspace(tmp_path / ".codoc"); seed(ws)
     r = refs(ws, "p1")
     a = ws.open_plan(actor="loop", kind="edit", target="p1")

@@ -1,41 +1,25 @@
-/* The page's styles.
-
-   The document is the product; everything else recedes. Text is set for
-   reading (Atkinson Hyperlegible at a reading measure, on Substack's paper),
-   and color appears only where something is pending. One form per meaning,
-   so color is never the only cue:
-     a person's words not yet built   underline   blue for you, orange for a teammate
-     words someone removed            a tick      the same hues; red when the code dropped them
-     a proposal waiting for a verdict wash        violet (struck violet: what it would cut)
-     what the code changed since you  wash        green
-     an open comment                  wash        amber
-   Who did it is a hover card, never a label on the page.
-   Every control answers the pointer (a fill on hover, a press on click);
-   nothing loops or pulses, and text never moves on its own. */
+/* The page's styles (docs/editor.md, section 7): one form per meaning, so colour is never the only cue. */
 @font-face { font-family: "Atkinson Hyperlegible"; font-weight: 400; font-style: normal; font-display: block; src: url("./fonts/atkinson-regular.woff2") format("woff2"); }
 @font-face { font-family: "Atkinson Hyperlegible"; font-weight: 400; font-style: italic; font-display: block; src: url("./fonts/atkinson-italic.woff2") format("woff2"); }
 @font-face { font-family: "Atkinson Hyperlegible"; font-weight: 700; font-style: normal; font-display: block; src: url("./fonts/atkinson-bold.woff2") format("woff2"); }
 @font-face { font-family: "Atkinson Hyperlegible"; font-weight: 700; font-style: italic; font-display: block; src: url("./fonts/atkinson-bold-italic.woff2") format("woff2"); }
-/* Substack's light theme: a white page, #363737 text. Only
-   the theme's lightness is taken from VS Code, never its colours. The face
-   has two weights, 400 and 700; nothing asks for another. */
+/* Substack's light theme; only the theme's lightness comes from VS Code, never its colours. */
 :root {
     --sans: "Atkinson Hyperlegible", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     --mono: var(--vscode-editor-font-family, ui-monospace, "SF Mono", SFMono-Regular, Menlo, "Cascadia Mono", Consolas, monospace);
-    /* The prose size, one line of it (L), and the measure: 30em of prose,
-       about 70 characters of this face. The root font is the UI's 13px, so never rem. */
+    /* L is one line of prose; 30em is about 70 characters. The root is the UI's 13px, so never rem. */
     --prose: 18px;
     --L: calc(var(--prose) * 1.6);
     --measure: calc(var(--prose) * 30);
-    --bg: #ffffff;        /* the page */
-    --raised: #ffffff;    /* menus, cards over the page */
+    --bg: #ffffff;
+    --raised: #ffffff;
     --fg: #363737;
     --muted: #6b6b6b;     /* Substack's #777, darker so a 13px label keeps 4.5:1 on every fill */
     --soft: #8f8f8f;      /* a control's mark: 3:1 */
     --hair: #eeeeee;
-    --well: #f7f7f7;      /* a field, a code block */
-    --fill: #eeeeee;      /* a control under the pointer */
-    --press: #e2e2e2;     /* a control being pressed */
+    --well: #f7f7f7;
+    --fill: #eeeeee;
+    --press: #e2e2e2;
     --you: #2563eb;
     --peer: #c2410c;
     --plan: #8250df;
@@ -45,8 +29,7 @@
     --raise: 0 1px 2px rgba(0, 0, 0, .05), 0 8px 28px rgba(0, 0, 0, .09);
     --ease: cubic-bezier(.2, 0, 0, 1);
 }
-/* Substack's dark theme. */
-/* :where keeps this at the specificity of the high-contrast rule below, which comes later and wins. */
+/* Dark. :where keeps this at the high-contrast rule's specificity, so that later rule wins. */
 body.vscode-dark, body.vscode-high-contrast:where(:not(.vscode-high-contrast-light)) {
     --bg: #161718; --raised: #1b1c1d; --fg: #eeeeee; --muted: #8e8f8f; --soft: #6b6c6c;
     --hair: #232525; --well: #1b1c1d; --fill: #232525; --press: #2e3030;
@@ -70,15 +53,14 @@ body.vscode-high-contrast {
 }
 
 [hidden] { display: none !important; }
-/* A VS Code webview brings its own defaults (body padding, a pill on every
-   <code>, link colours); the page sets each of them itself. */
+/* A VS Code webview brings its own defaults (body padding, a pill on <code>); override them. */
 html, body { margin: 0; padding: 0; height: 100%; }
 /* --ring mixes --fg, so it is declared where the theme sets --fg: on body, not :root. */
 body { background: var(--bg); color: var(--fg); font: 13px/1.5 var(--sans); -webkit-font-smoothing: antialiased; --ring: color-mix(in srgb, var(--fg) 28%, transparent); }
 button { font: inherit; color: inherit; }
 #app, .codoc-shell { height: 100%; }
 
-/* ── the shell: outline | page, on one ground ─────────────────────────── */
+/* ── the shell ── */
 .codoc-shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); overflow: hidden; background: var(--bg); }
 .codoc-shell.is-bare { grid-template-columns: 0 minmax(0, 1fr); }
 .codoc-shell.is-bare .codoc-tree { visibility: hidden; }
@@ -87,13 +69,10 @@ button { font: inherit; color: inherit; }
 .codoc-timeline { grid-row: 2; }
 .codoc-page { grid-row: 3; }
 
-/* Icons (Lucide) are line drawings in the colour of their text, the same weight at every size. */
 .codoc-i { flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .codoc-i * { vector-effect: non-scaling-stroke; }
 
-/* the outline: a table of contents beside the page, on a rail. Where the
-   reader is: darker text and the rail's one mark. The rest of it recedes
-   while the pointer is on the page, and comes back under the pointer. */
+/* ── the outline ── */
 .codoc-tree { display: flex; flex-direction: column; min-height: 0; overflow: hidden; padding: 60px 0 0 20px; }
 .codoc-filter-field { display: flex; align-items: center; gap: 6px; margin: 0 16px 14px 0; padding-bottom: 4px; border-bottom: 1px solid var(--hair); color: var(--soft); cursor: text; transition: border-color .12s var(--ease), color .12s var(--ease); }
 .codoc-filter-field:focus-within { border-bottom-color: var(--fg); color: var(--fg); }
@@ -111,16 +90,12 @@ button { font: inherit; color: inherit; }
 .codoc-tree.has-here:not(:hover):not(:focus-within) .codoc-row:not(.is-branch) .codoc-row-title { opacity: .6; }
 .codoc-row.is-group .codoc-row-title { font-weight: 700; }
 .codoc-rail-mark { position: absolute; left: 0; top: 0; width: 2px; border-radius: 1px; background: var(--fg); pointer-events: none; transition: transform .12s var(--ease), height .12s var(--ease); }
-/* A fold chevron: always on a folded group, on an open one only under the pointer. */
 .codoc-fold { flex: none; width: 14px; height: 14px; display: grid; place-items: center; border: 0; border-radius: 3px; padding: 0; background: none; color: var(--soft); cursor: pointer; opacity: 0; transition: opacity .12s var(--ease), color .12s var(--ease); }
 .codoc-fold .codoc-i { transition: transform .14s var(--ease); }
 .codoc-fold.is-open .codoc-i { transform: rotate(90deg); }
 .codoc-fold:not(.is-open), .codoc-tree:hover .codoc-fold { opacity: 1; }
 .codoc-fold:hover { color: var(--fg); }
 .codoc-fold.is-leaf { visibility: hidden; }
-/* A feature's mark, one per row, the most pressing: the shape says what, the
-   colour whose. A dot: words not handed off (blue yours, orange a teammate's);
-   a pull request: a proposal; a clock: the agent has it. */
 .codoc-dot { flex: none; width: 12px; height: 12px; display: grid; place-items: center; }
 .codoc-dot-synced, .codoc-dot-drifted { visibility: hidden; }
 .codoc-dot-edited::before, .codoc-dot.is-theirs::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--you); }
@@ -128,7 +103,7 @@ button { font: inherit; color: inherit; }
 .codoc-dot-proposed { color: var(--plan); }
 .codoc-dot-queued, .codoc-dot-planned, .codoc-dot-realizing { color: var(--muted); }
 
-/* the bar: controls that show only what they are until touched */
+/* ── the bar ── */
 .codoc-toolbar { display: flex; align-items: center; gap: 2px; height: 44px; padding: 0 10px 0 8px; border-bottom: 1px solid transparent; white-space: nowrap; min-width: 0; transition: border-color .2s var(--ease); }
 .is-scrolled > .codoc-toolbar { border-bottom-color: var(--hair); }
 .codoc-crumb { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); padding: 0 6px; cursor: pointer; transition: color .12s var(--ease); }
@@ -137,7 +112,6 @@ button { font: inherit; color: inherit; }
 .codoc-spacer { flex: 1; min-width: 8px; }
 .codoc-status { color: var(--muted); overflow: hidden; text-overflow: ellipsis; padding: 0 8px; transition: color .2s var(--ease); }
 .codoc-status.is-notice { color: var(--fg); }
-/* A control is plain at rest; under the pointer a hairline frames it; pressed, or on, it is filled. */
 .codoc-btn {
     flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; box-sizing: border-box;
     border: 0; border-radius: 4px; padding: 0 8px; background: transparent; color: var(--muted); cursor: pointer;
@@ -147,22 +121,19 @@ button { font: inherit; color: inherit; }
 .codoc-btn:active, .codoc-btn.is-on { color: var(--fg); background: var(--fill); box-shadow: none; }
 .codoc-btn:focus-visible, .codoc-row:focus-visible, .codoc-tick:focus-visible, .codoc-rung:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 40%, transparent); outline-offset: 1px; }
 .codoc-icon { width: 28px; padding: 0; }
-/* Hand off: the one action on your own words, with their blue dot and how many features hold them. */
 .codoc-btn-human { color: var(--fg); }
 .codoc-mine-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--you); }
 .codoc-btn-human .codoc-count { padding: 0; }
-/* Proposals: the outline's violet pull request, and how many wait. */
 .codoc-btn-plan { color: var(--fg); }
 .codoc-btn-plan .codoc-i { color: var(--plan); }
 .codoc-count { font-variant-numeric: tabular-nums; color: var(--muted); padding: 0 4px; }
 
-/* the page */
 .codoc-page { position: relative; overflow: auto; padding: 48px 56px 45vh; scroll-padding: 64px 0 96px; }
 .codoc-page::-webkit-scrollbar { width: 10px; }
 .codoc-page::-webkit-scrollbar-thumb { background: transparent; border-radius: 5px; border: 3px solid transparent; background-clip: padding-box; }
 .codoc-page:hover::-webkit-scrollbar-thumb { background-color: var(--press); }
 
-/* ── the document ───────────────────────────────────────────────────────── */
+/* ── the document ── */
 .ProseMirror {
     max-width: var(--measure); margin: 0 auto; outline: none;
     font: var(--prose)/1.6 var(--sans); color: var(--fg);
@@ -171,10 +142,8 @@ button { font: inherit; color: inherit; }
     -webkit-font-smoothing: antialiased; caret-color: var(--fg);
 }
 .ProseMirror ::selection { background: color-mix(in srgb, var(--you) 22%, transparent); }
-/* Space is counted in lines of prose (L): above a heading by its rank, below it a fraction. */
 .codoc-heading { position: relative; font-weight: 700; line-height: 1.25; margin: var(--L) 0 calc(var(--L) * .3); }
 .ProseMirror > .codoc-heading:first-child { margin-top: 0; }
-/* Tighter only where large, as a headline is; at 1em the face keeps its spacing. */
 .codoc-h1 { font-size: 1.75em; line-height: 1.2; letter-spacing: -.02em; margin: calc(var(--L) * 2) 0 calc(var(--L) * .5); }
 .codoc-h2 { font-size: 1.375em; letter-spacing: -.015em; margin: calc(var(--L) * 1.5) 0 calc(var(--L) * .4); }
 .codoc-h3 { font-size: 1.125em; }
@@ -182,14 +151,11 @@ button { font: inherit; color: inherit; }
 .codoc-paragraph { margin: 0 0 calc(var(--L) * .6); }
 .codoc-focus { font-weight: 700; }
 .codoc-code { font-family: var(--mono); font-size: .84em; letter-spacing: -.01em; color: inherit; background: none; padding: 0; border-radius: 0; }
-/* Cited words read as prose with a faint dotted underline, so the link shows
-   without a hover. Resting on them shows their code; the block's chip lists
-   every source; either lights the words that cite it. */
 .codoc-cite { text-decoration: underline dotted 1.5px; text-decoration-color: color-mix(in srgb, var(--fg) 38%, transparent); text-underline-offset: .22em; transition: text-decoration-color .12s var(--ease); }
 .codoc-cite:hover { text-decoration-color: var(--fg); }
 .codoc-lit { border-radius: 3px; background: color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 10%, transparent); }
 
-/* ── sources: a chip at the end of a block that cites code (sources.ts) ── */
+/* ── sources (sources.ts) ── */
 .codoc-src {
     display: inline-flex; align-items: baseline; gap: 3px; margin-left: 6px; padding: 0 6px; border-radius: 5px;
     background: var(--fill); color: var(--muted); font: 400 11px/18px var(--mono); letter-spacing: 0; vertical-align: 1px;
@@ -200,9 +166,7 @@ button { font: inherit; color: inherit; }
 .codoc-src-label { min-width: 0; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; }
 .codoc-src-more { flex: none; color: var(--soft); }
 .codoc-src:hover .codoc-src-more, .codoc-src.is-open .codoc-src-more { color: var(--muted); }
-/* The magnifier a chip opens (sources.ts): the whole file, coloured as code by
-   the VS Code theme, the cited lines bright and the rest dimmed. A fixed size,
-   so nothing under the pointer moves while code arrives or a tab is chosen. */
+/* A fixed height (sources.ts CARD_HEIGHT), so nothing under the pointer moves. */
 .codoc-peek { position: absolute; z-index: 8; height: 300px; display: flex; flex-direction: column; padding: 0; overflow: hidden; box-sizing: border-box; }
 .codoc-peek-code {
     flex: 1; min-height: 0; margin: 0; padding: 6px 0; overflow: auto; cursor: pointer; tab-size: 4;
@@ -228,27 +192,22 @@ button { font: inherit; color: inherit; }
 .codoc-peek-tab.is-on { background: var(--press); color: var(--fg); }
 .codoc-consult { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .2em; text-decoration-color: color-mix(in srgb, var(--fg) 35%, transparent); }
 
-/* list items: indented by level; a bullet or the number the page computed (data-n) in the gutter */
 .codoc-item { margin: 0 0 calc(var(--L) * .25); padding-left: calc(var(--codoc-level, 1) * 1.25em); }
 .codoc-item + .codoc-paragraph, .codoc-item + .codoc-source { margin-top: calc(var(--L) * .6); }
 .codoc-item::after { position: absolute; top: 0; left: calc((var(--codoc-level, 1) - 1) * 1.25em); width: 1.25em; text-align: left; padding-left: .2em; box-sizing: border-box; color: var(--muted); pointer-events: none; }
 .codoc-bullet::after { content: '•'; }
 .codoc-numbered::after { content: attr(data-n); font-variant-numeric: tabular-nums; }
 
-/* tables, diagrams and code: raw lines in the code face, on a faint wash */
 .codoc-source { margin: .3em 0 1em; padding: 12px 16px; border-radius: 8px; background: var(--well); font: .82em/1.55 var(--mono); white-space: pre; tab-size: 4; }
-/* The code scrolls, not the block: a block that clips its overflow would clip its own drag handle. */
+/* The code scrolls, not the block, which would clip its own drag handle. */
 .codoc-source > code { display: block; overflow-x: auto; }
 .codoc-source::after { content: attr(data-label); position: absolute; top: 8px; right: 12px; font: 700 10px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); pointer-events: none; opacity: 0; transition: opacity .15s var(--ease); }
 .codoc-source:hover::after, .codoc-source.ProseMirror-selectednode::after, .codoc-source:focus-within::after { opacity: 1; }
 .codoc-source code { font: inherit; color: inherit; background: none; padding: 0; border-radius: 0; }
-/* A table reads as a table, its changes painted in its cells, until the caret enters it. */
 .codoc-source-table > .codoc-table { display: none; }
 .codoc-source-table:not(.is-editing):not(.is-raw) { padding: 0; background: none; font: inherit; white-space: normal; overflow: visible; }
 .codoc-source-table:not(.is-editing):not(.is-raw) > .codoc-table { display: block; }
-/* The lines stay laid out (no height, clipped) rather than display:none, so a
-   caret put in them lands there and opens the table, instead of the browser
-   moving it on to the next text it can show. */
+/* Laid out, not display:none, so a caret put in the lines stays there and opens the table. */
 .codoc-source-table:not(.is-editing):not(.is-raw) > code { display: block; height: 0; overflow: hidden; }
 .codoc-source-table:not(.is-editing):not(.is-raw)::after { display: none; }
 .codoc-table { cursor: text; overflow-x: auto; }
@@ -258,7 +217,7 @@ button { font: inherit; color: inherit; }
 .codoc-table tr:last-child td { border-bottom: 0; }
 .codoc-table code { font-family: var(--mono); font-size: .9em; }
 
-/* ── who changed what ───────────────────────────────────────────────────── */
+/* ── who changed what ── */
 .codoc-paint { text-decoration-skip-ink: auto; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .codoc-ink-unsent, .codoc-ink-sent, .codoc-peer-unsent, .codoc-peer-sent {
     text-decoration-line: underline; text-underline-offset: .24em; transition: text-decoration-color .4s var(--ease);
@@ -267,11 +226,8 @@ button { font: inherit; color: inherit; }
 .codoc-ink-sent { text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, var(--you) 50%, transparent); }
 .codoc-peer-unsent { text-decoration-thickness: 2px; text-decoration-color: var(--peer); }
 .codoc-peer-sent { text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, var(--peer) 50%, transparent); }
-/* A removal: a hairline with a cap at its place, no width, so nothing reflows
-   when one arrives; its words show on hover, or in place on request. */
+/* A removal has no width, so nothing reflows when one arrives. */
 .codoc-cut-you, .codoc-cut-peer, .codoc-code-removed { position: relative; display: inline-block; width: 0; height: 1em; vertical-align: -.15em; }
-/* A small wedge over the gap, like a proofreader's mark, and a faint stem down
-   to the baseline; wide enough to point at, with no width in the line. */
 .codoc-cut-you::before, .codoc-cut-peer::before, .codoc-code-removed::before {
     content: ''; position: absolute; left: -4px; top: -2px; width: 0; height: 0;
     border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid currentColor;
@@ -292,25 +248,20 @@ button { font: inherit; color: inherit; }
 .codoc-plan-cut { color: var(--muted); text-decoration: line-through 1.5px var(--plan); }
 .codoc-plan-mark, .codoc-plan-unmark { text-decoration: underline dotted 1.5px var(--plan); text-underline-offset: .28em; }
 .codoc-code-added { background: color-mix(in srgb, var(--added) 11%, transparent); }
-/* A code span is set smaller than the prose, so its wash would be a shorter
-   band; padding on an inline box widens the band without moving a line. */
+/* Code is set smaller; inline padding widens its wash to the prose band without moving a line. */
 .codoc-code > .codoc-paint, .codoc-code.codoc-paint { padding-block: .13em; }
 
-/* beside a heading, the outline's clock while the agent has the feature */
 .codoc-marker { position: absolute; left: -26px; top: .35em; width: 14px; height: 14px; display: grid; place-items: center; color: var(--muted); }
 
-/* History: who wrote the words, where it is news (people, agents) */
 .codoc-author-you { text-decoration: underline 1px color-mix(in srgb, var(--you) 70%, transparent); text-underline-offset: .24em; }
 .codoc-author-peer { text-decoration: underline 1px color-mix(in srgb, var(--peer) 70%, transparent); text-underline-offset: .24em; }
 .codoc-author-agent { text-decoration: underline dotted 1.5px var(--plan); text-underline-offset: .24em; }
 
-/* comments: the anchored words, and the thread beside them */
 .codoc-comment { background: color-mix(in srgb, var(--note) 14%, transparent); }
 .codoc-comment .codoc-code { padding-block: .13em; }
-.is-thread-active .codoc-comment, .codoc-comment.is-active { background: color-mix(in srgb, var(--note) 26%, transparent); }
+.codoc-comment.is-active { background: color-mix(in srgb, var(--note) 26%, transparent); }
 
-/* drag handles, as a pseudo-element on the block itself (a widget per block
-   costs every keystroke in a large tree). Shown only on a pointer that moves. */
+/* Drag handles: a pseudo-element, since a widget per block costs every keystroke. */
 .codoc-paragraph, .codoc-heading, .codoc-item, .codoc-source { position: relative; }
 .codoc-paragraph::before, .codoc-heading::before, .codoc-item::before, .codoc-source::before {
     content: ''; position: absolute; left: -40px; top: .35em; width: 10px; height: 16px; border-radius: 3px; cursor: grab; opacity: 0;
@@ -322,7 +273,6 @@ button { font: inherit; color: inherit; }
 .is-drop-above { box-shadow: 0 -2px 0 var(--you); }
 .is-drop-below { box-shadow: 0 2px 0 var(--you); }
 
-/* plugin kinds: read-only in this editor */
 .codoc-kind { position: relative; margin: .3em 0 1em; padding: 12px 16px; border-radius: 8px; background: var(--well); font: 13px/1.5 var(--sans); }
 .codoc-kind-label { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 6px; }
 .codoc-kind-field { display: flex; gap: 8px; align-items: baseline; }
@@ -332,7 +282,7 @@ button { font: inherit; color: inherit; }
 .codoc-kind-text { flex: 1; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--hair); border-radius: 8px; padding: 4px 8px; resize: vertical; outline: none; transition: border-color .12s var(--ease); }
 .codoc-kind-text:focus { border-color: var(--ring); }
 
-/* ── transient things: menus, find, the link field, the selection bubble ── */
+/* ── menus, cards, find ── */
 .codoc-menu, .codoc-pop {
     position: absolute; z-index: 6; background: var(--raised); color: var(--fg); border-radius: 12px; box-shadow: var(--raise);
     border: 1px solid var(--press); font: 13px/1.45 var(--sans); animation: codoc-in .12s var(--ease);
@@ -360,7 +310,6 @@ button { font: inherit; color: inherit; }
 .codoc-tip { z-index: 9; max-width: 286px; padding: 7px 10px; border-radius: 10px; pointer-events: none; font-size: 12.5px; }
 .codoc-tip-gone { display: block; margin-top: 3px; color: var(--muted); font: 14px/1.5 var(--sans); text-decoration: line-through 1px; white-space: pre-wrap; }
 .codoc-plan-card { width: min(340px, calc(100% - 48px)); padding: 10px 12px 8px 14px; z-index: 5; }
-/* Beside the words when the page has room, as a thread is: nothing is covered. */
 .codoc-plan-card.is-side { width: 240px; padding: 0; background: none; border: 0; box-shadow: none; animation: none; }
 .codoc-plan-card.is-side .codoc-plan-head .codoc-btn { padding: 0 8px; }
 .codoc-note-code { font-family: var(--mono); font-size: .92em; }
@@ -390,8 +339,7 @@ button { font: inherit; color: inherit; }
 .codoc-find-match { background: color-mix(in srgb, var(--note) 26%, transparent); }
 .codoc-find-match.is-current { background: color-mix(in srgb, var(--note) 48%, transparent); }
 
-/* ── comments ───────────────────────────────────────────────────────────── */
-/* Beside the text when the page has room; under the words, over the page, when it has not. */
+/* ── comments ── */
 .codoc-margin { position: absolute; top: 0; left: 0; width: 0; pointer-events: none; }
 .codoc-card {
     position: absolute; width: 240px; box-sizing: border-box; pointer-events: auto; padding: 2px 0;
@@ -399,14 +347,11 @@ button { font: inherit; color: inherit; }
 }
 .codoc-card:hover, .codoc-card.is-active, .codoc-card.is-draft, .codoc-card:focus-within { color: var(--fg); }
 .codoc-card.is-pop { width: min(300px, calc(100vw - 48px)); padding: 12px 14px; color: var(--fg); background: var(--raised); border: 1px solid var(--press); border-radius: 12px; box-shadow: var(--raise); animation: codoc-in .12s var(--ease); }
-.codoc-card-quote { display: none; }
-/* A note from codoc: an aside on a detail the prose leaves to the code. It asks for nothing, so it is quieter than a request. */
+/* A note asks for nothing, so it is quieter than a request. */
 .codoc-card.is-note { font-size: 12.5px; }
 .codoc-card.is-note .codoc-card-who { color: var(--muted); }
 .codoc-card-msg { margin: 0 0 8px; }
-/* A byline, as a post's: the name in small capitals, the time beside it. */
 .codoc-card-who { display: block; margin-bottom: 1px; font-weight: 700; color: var(--fg); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; }
-.codoc-card-who time { font-weight: 400; color: var(--muted); margin-left: 6px; }
 .codoc-card-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .codoc-card:not(.is-active):not(.is-pop):not(:focus-within) .codoc-card-msg ~ .codoc-card-msg { display: none; }
 .codoc-card:not(.is-active):not(.is-pop):not(:focus-within) .codoc-card-body { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
@@ -426,8 +371,8 @@ button { font: inherit; color: inherit; }
 .codoc-card .codoc-btn { height: 26px; padding: 0 10px; }
 .codoc-card-more { color: var(--muted); font-size: 12px; }
 
-/* ── the overview ruler ─────────────────────────────────────────────────── */
-/* Beside the page's scrollbar (10px), not on it, so a drag on the thumb is never a click on a mark. */
+/* ── the ruler and the ladder ── */
+/* Beside the 10px scrollbar, so a drag on the thumb is never a click on a mark. */
 .codoc-ruler { position: absolute; top: 45px; right: 11px; bottom: 8px; width: 8px; pointer-events: none; z-index: 3; }
 .codoc-tick { position: absolute; left: 1px; width: 6px; height: 3px; padding: 0; border: 0; border-radius: 1.5px; pointer-events: auto; cursor: pointer; opacity: .85; transition: opacity .12s var(--ease), transform .12s var(--ease); }
 .codoc-tick:hover { opacity: 1; transform: scaleY(1.6); }
@@ -437,10 +382,9 @@ button { font: inherit; color: inherit; }
 .codoc-tick-code { background: color-mix(in srgb, var(--added) 70%, var(--bg)); }
 .codoc-tick-note { background: var(--note); }
 
-/* ── the ladder: the headings on the left edge while the outline is hidden ── */
 .codoc-ladder { display: none; position: absolute; top: 45px; left: 0; bottom: 8px; width: 20px; z-index: 3; }
 .codoc-shell.is-bare .codoc-ladder { display: block; }
-/* In History the page is another moment: the ruler and the ladder, which map the live page, step aside. */
+/* They map the live page, not History's past one. */
 .codoc-main.is-history .codoc-ruler, .codoc-main.is-history .codoc-ladder { display: none !important; }
 .codoc-rung { position: absolute; left: 6px; height: 8px; margin-top: -4px; padding: 0; border: 0; background: none; cursor: pointer; }
 .codoc-rung::after { content: ''; position: absolute; left: 0; right: 0; top: 3px; height: 2px; border-radius: 1px; background: var(--soft); transition: background-color .12s var(--ease); }
@@ -448,11 +392,7 @@ button { font: inherit; color: inherit; }
 .codoc-rung-1 { width: 5px; }
 .codoc-rung:hover::after, .codoc-rung.is-here::after { background: var(--fg); }
 
-/* ── History: a band under the bar, outside the page's scroll ──────────
-   Every part has a fixed width, so nothing moves while the handle is dragged:
-   the caption has its own row; the track runs between the oldest change's
-   time and Now. Each run of one writer's changes is a segment; the changes
-   past the handle, which the page is not showing, are darker. */
+/* ── History: fixed widths throughout, so nothing moves under a dragged handle ── */
 .codoc-timeline { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px 12px 14px; border-bottom: 1px solid var(--hair); background: var(--bg); }
 .codoc-tl-caption { display: flex; align-items: baseline; gap: 16px; height: 20px; }
 .codoc-tl-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
@@ -465,7 +405,6 @@ button { font: inherit; color: inherit; }
 .codoc-tl-run.is-after { background: var(--soft); }
 .codoc-tl-day { position: absolute; top: 10px; padding-left: 4px; font-size: 10.5px; line-height: 1; color: var(--muted); white-space: nowrap; }
 .codoc-tl-day::before { content: ''; position: absolute; left: 0; top: -14px; width: 1px; height: 12px; background: var(--soft); }
-/* The handle: a rigid bar that stops on each change, ringed in the page so it reads over the track. */
 .codoc-tl-range { position: absolute; inset: 0; width: 100%; height: 28px; margin: 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; outline: none; }
 .codoc-tl-range::-webkit-slider-runnable-track { height: 28px; background: transparent; }
 .codoc-tl-range::-webkit-slider-thumb { -webkit-appearance: none; width: 2px; height: 20px; margin-top: 4px; border: 0; border-radius: 1px; background: var(--fg); box-shadow: 0 0 0 3px var(--bg); cursor: ew-resize; }
@@ -474,14 +413,13 @@ button { font: inherit; color: inherit; }
 .codoc-tl-range::-moz-range-thumb { width: 2px; height: 20px; border: 0; border-radius: 1px; background: var(--fg); box-shadow: 0 0 0 3px var(--bg); }
 .codoc-tl-now { flex: none; }
 .codoc-btn:disabled { opacity: .45; cursor: default; box-shadow: none; background: none; }
-/* A past moment is read-only: the page takes the field's tint. */
 .codoc-page.is-past { background: var(--well); }
 .codoc-past { max-width: var(--measure); margin: 0 auto; font: var(--prose)/1.6 var(--sans); }
 .codoc-past ins { text-decoration: none; background: color-mix(in srgb, var(--added) 14%, transparent); }
 .codoc-past del { color: color-mix(in srgb, var(--removed) 75%, var(--fg)); text-decoration: line-through 1px var(--removed); }
 .codoc-past-gone { opacity: .6; }
 
-/* ── narrow windows ─────────────────────────────────────────────────────── */
+/* ── narrow windows ── */
 @media (max-width: 879px) {
     .codoc-page { padding: 32px 24px 45vh; }
     .codoc-find { margin-right: -8px; }
@@ -491,7 +429,7 @@ button { font: inherit; color: inherit; }
     .codoc-crumb, .codoc-ladder { display: none !important; }
 }
 
-/* High contrast: no tints, which a high-contrast theme flattens; lines and outlines instead. */
+/* High contrast flattens tints: outlines instead. */
 body.vscode-high-contrast .codoc-plan-open, body.vscode-high-contrast .codoc-code-added, body.vscode-high-contrast .codoc-comment {
     background: none !important; outline: 1px dashed var(--vscode-contrastBorder, currentColor); outline-offset: 1px;
 }

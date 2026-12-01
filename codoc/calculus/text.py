@@ -1,28 +1,10 @@
-"""``Text``: attributed characters with identity, and marks over them.
+"""``Text``: a field's characters as segments ``(op, k0, len)`` with their author and
+clock, live and dead, plus marks over character identity (docs/model.md).
 
-A Text is one sequence of *segments* in document order. A segment is a run of
-characters inserted by one op (``(op, k0 .. k0+len)``), carrying that op's actor
-and clock, an optional plan tag, and, once deleted, the op that deleted it.
-Dead segments keep their place forever: a character that was deleted
-is still a position an insert, a split or a comment can name.
-
-Every mutation is by character identity, never by offset, and a character
-identity is held by exactly one Text at a time (a merge moves segments, it
-does not copy them). Offsets exist only at the edge: ``ref_at`` names the
-live character at an offset, for ``ingest``.
-
-Two ways to name characters, and they are not interchangeable:
-
-- a *range* ``start..end`` in sequence order, which is what a client means by
-  "delete this" (whatever is live between here and there);
-- a *segment* ``(op, k0, len)``, which is what the ledger records and what an
-  undo or a verdict must act on, because later inserts may sit inside the
-  range those characters once spanned. ``kill`` and ``revive`` take segments
-  and touch nothing else.
-
-Complexity: every operation is O(segments + marks) of this Text. Segments are
-split lazily at the boundaries an op touches, so a paragraph typed in one
-sitting stays one segment.
+Dead segments keep their place forever, so a deleted character is still a position an
+insert, a split or a comment can name. A character is held by one Text at a time: a merge
+moves segments, never copies them. A range ``start..end`` means whatever is live between
+the ends; a segment list means exactly those characters (what undo and verdicts act on).
 """
 from __future__ import annotations
 
@@ -31,19 +13,11 @@ from dataclasses import dataclass, field, replace
 
 from codoc.calculus.ids import END, START, CharRef, OpId
 
-# Mark kinds.
-#   bold          focus; grows over text typed at its end
-#   code          an identifier or literal; fixed anchor
-#   link{href}    an external reference; fixed anchor; exclusive with cite
-#   cite{symbol}  a reference into the code, named as a binding is; fixed anchor; exclusive with link
-#   comment{block}       anchors a comment thread; removed whole
-#   suggest_del{plan}    characters an open plan proposes to delete; removed whole
-#   suggest_mark{plan, mark, on, a:*}   a mark toggle an open plan proposes; removed whole
-# Every kind merges with an adjacent mark of the same kind and attrs.
-#
-# A plan's mark toggle is a suggest_mark record beside the document's marks, not
-# a change to them. Accept applies the toggle, reject drops the record, so a
-# verdict never has to find a mark that a split, a merge or another plan moved.
+# Mark kinds: bold (grows over text typed at its end), code, link{href}, cite{symbol}
+# (link and cite exclusive), and the WHOLE kinds, removed only whole: comment{block},
+# suggest_del{plan, chars}, suggest_mark{plan, mark, on, a:*}. A plan's mark toggle is a
+# suggest_mark record beside the trunk's marks, so a verdict never has to find a mark a
+# split, a merge or another plan has moved since.
 BOLD, CODE, LINK, CITE, COMMENT, SUGGEST_DEL = "bold", "code", "link", "cite", "comment", "suggest_del"
 SUGGEST_MARK = "suggest_mark"
 GROWS_AFTER = frozenset({BOLD})
@@ -55,11 +29,11 @@ Segment = tuple[OpId, int, int]   # (op, k0, len)
 
 
 class AnchorError(KeyError):
-    """A character identity this Text does not hold (spec I5: report, never guess)."""
+    """A character this Text does not hold (I5: report, never guess)."""
 
 
 class MarkError(ValueError):
-    """A mark toggle that is not allowed on this kind (partial removal of a WHOLE mark)."""
+    """A partial removal of a WHOLE mark."""
 
 
 def nfc(s: str) -> str:
@@ -67,9 +41,8 @@ def nfc(s: str) -> str:
 
 
 def struck_chars(m: "Mark") -> list[Segment]:
-    """The characters a ``suggest_del`` proposes to cut, as one-character
-    segments. They are recorded when the mark is placed, so accepting it
-    kills those and nothing typed between them since."""
+    """A ``suggest_del``'s characters, recorded when placed, so accepting it kills
+    nothing typed between them since."""
     out = []
     for ref in (m.attrs.get("chars") or "").split(","):
         op_id, _, k = ref.rpartition(":")
@@ -87,17 +60,11 @@ class Seg:
     at: str
     plan: str | None = None
     dead: OpId | None = None
-    # Who removed these characters. An `OpId` names the session, not the actor
-    # (one session file holds many actors), so without this the killer's
-    # identity lives only on the op, and every reader that wants it (the
-    # directive's `removed:` line, `ground`, the window) would need the log.
-    # With the minter's actor above, it lets a snapshot drop the ops.
+    # The killer's actor and clock live here, not only on the op, so a snapshot can fold the ops away.
     dead_actor: str = ""
-    dead_at: str = ""              # and when, for the same reason
-    # The op that killed these characters again AS `dead` (the undo of a
-    # restore, a redo), and when: `dead` keeps the delete's identity so its own
-    # undo finds them, and this says the removal happened again later, which
-    # is what decides whether a hand-off came before it (`derive._takes_back`).
+    dead_at: str = ""
+    # An op that killed these again as `dead` (an undo of a restore). `dead` keeps the
+    # delete's identity for its own undo; this dates the removal for `derive._takes_back`.
     redead: OpId | None = None
     redead_at: str = ""
 
@@ -146,9 +113,9 @@ class Mark:
     attrs: dict
     start: CharRef
     end: CharRef          # inclusive
-    actor: str = ""       # who placed it: a person's bold is a Focus directive, the loop's is not
-    op: OpId = ""         # the op that placed it; a verdict or an undo finds it by this
-    at: str = ""          # and when: placing a mark is looking at the prose, which drift measures
+    actor: str = ""       # a person's bold is a Focus directive, the loop's is not
+    op: OpId = ""         # the placing op: how a verdict or an undo finds it
+    at: str = ""          # placing a mark is looking at the prose, which drift measures
 
     def same(self, other: "Mark") -> bool:
         return self.kind == other.kind and self.attrs == other.attrs
@@ -175,14 +142,11 @@ class Mark:
 Pos = tuple[int, int]   # (segment index, offset); comparable
 
 
-
-
 @dataclass
 class Text:
     segs: list[Seg] = field(default_factory=list)
     marks: list[Mark] = field(default_factory=list)
 
-    # ── reading ────────────────────────────────────────────────────────────
     def live_text(self) -> str:
         return "".join(s.chars for s in self.segs if s.live)
 
@@ -190,7 +154,7 @@ class Text:
         return sum(len(s.chars) for s in self.segs if s.live)
 
     def locate(self, ref: CharRef) -> Pos:
-        """Position of a character, live or dead. Raises ``AnchorError``."""
+        """Live or dead. Raises ``AnchorError``."""
         op, k = ref
         for i, s in enumerate(self.segs):
             if s.op == op and s.k0 <= k < s.k0 + len(s.chars):
@@ -205,7 +169,6 @@ class Text:
             return False
 
     def ref_at(self, offset: int) -> CharRef:
-        """The live character at live offset ``offset``."""
         seen = 0
         for s in self.segs:
             if not s.live:
@@ -234,11 +197,10 @@ class Text:
                     yield s.ref(i)
 
     def ops(self) -> set[OpId]:
-        """Every op with a segment here (live or dead) or a mark here."""
+        """Every op with a segment (live or dead) or a mark here."""
         return {s.op for s in self.segs} | {m.op for m in self.marks if m.op}
 
     def live_offsets(self) -> dict[CharRef, int]:
-        """Live character → live offset, for callers that map many refs."""
         out: dict[CharRef, int] = {}
         i = 0
         for s in self.segs:
@@ -248,12 +210,12 @@ class Text:
                     i += 1
         return out
 
-    # ── marks as views ─────────────────────────────────────────────────────
     def mark_refs(self, m: Mark) -> list[CharRef]:
-        """The live characters under ``m``, in sequence order (a mark over dead
-        characters only yields nothing)."""
-        si, so = self.locate(m.start)
-        ei, eo = self.locate(m.end)
+        """The live characters under ``m``, in sequence order."""
+        return self._live_between(self.locate(m.start), self.locate(m.end))
+
+    def _live_between(self, start: Pos, end: Pos) -> list[CharRef]:
+        (si, so), (ei, eo) = start, end
         out: list[CharRef] = []
         for i in range(si, ei + 1):
             seg = self.segs[i]
@@ -265,8 +227,7 @@ class Text:
         return out
 
     def live_span(self, m: Mark, offsets: dict[CharRef, int] | None = None) -> tuple[int, int] | None:
-        """``m`` as a half-open live-offset span, or None when nothing under it
-        is live."""
+        """``m`` as a half-open live-offset span, or None when nothing under it is live."""
         refs = self.mark_refs(m)
         if not refs:
             return None
@@ -277,10 +238,8 @@ class Text:
         span = self.live_span(m)
         return self.live_text()[span[0]:span[1]] if span else ""
 
-    # ── segment surgery ────────────────────────────────────────────────────
     def _cut(self, i: int, off: int) -> None:
-        """Ensure a segment boundary at offset ``off`` inside segment ``i``.
-        Identity is untouched: both halves keep ``op`` with ``k0`` adjusted."""
+        """Ensure a segment boundary at ``off`` inside segment ``i``."""
         s = self.segs[i]
         if off <= 0 or off >= len(s.chars):
             return
@@ -289,8 +248,6 @@ class Text:
         self.segs[i : i + 1] = [head, tail]
 
     def _coalesce(self) -> None:
-        """Rejoin adjacent segments that are one run (same op, contiguous k, same
-        state)."""
         out: list[Seg] = []
         for s in self.segs:
             if out:
@@ -303,8 +260,7 @@ class Text:
         self.segs = out
 
     def _isolate(self, start: CharRef, end: CharRef) -> tuple[int, int]:
-        """Cut so that ``start`` begins a segment and ``end`` ends one; return the
-        inclusive segment index range."""
+        """Cut at both ends; return the inclusive segment index range."""
         si, so = self.locate(start)
         ei, eo = self.locate(end)
         if (ei, eo) < (si, so):
@@ -317,9 +273,8 @@ class Text:
         return si, ei
 
     def _isolate_identity(self, op: OpId, k0: int, ln: int) -> list[int]:
-        """Cut so that the characters ``(op, k0 .. k0+ln)`` present here are whole
-        segments; return their indices in sequence order. Characters of that
-        identity range not held here are ignored (they live in another Text)."""
+        """Cut so the characters ``(op, k0 .. k0+ln)`` held here are whole segments;
+        return their indices. Those held by another Text are ignored."""
         lo, hi = k0, k0 + ln
         i = 0
         while i < len(self.segs):
@@ -334,12 +289,10 @@ class Text:
             i += 1
         return [i for i, s in enumerate(self.segs) if s.op == op and lo <= s.k0 < hi]
 
-    # ── mutations ──────────────────────────────────────────────────────────
     def insert(self, after: CharRef | str, chars: str, *, op: OpId, actor: str, at: str,
                plan: str | None = None) -> Seg:
-        """Mint ``chars`` as one live segment after ``after`` (live or dead) or
-        at START. Marks that grow after their end extend over the new segment;
-        every other mark stays where it was (I2)."""
+        """Mint ``chars`` as one segment after ``after`` (live or dead) or at START.
+        Only GROWS_AFTER marks extend over it (I2)."""
         if not chars:
             raise ValueError("insert of empty text")
         seg = Seg(op, 0, chars, actor, at, plan)
@@ -356,8 +309,7 @@ class Text:
         return seg
 
     def delete(self, start: CharRef, end: CharRef, *, by: OpId, by_actor: str = "", by_at: str = "") -> list[Segment]:
-        """Kill every live character from ``start`` to ``end`` inclusive, in
-        sequence order. Returns the canonical segments it killed."""
+        """Kill every live character in ``start..end``; return the segments killed."""
         si, ei = self._isolate(start, end)
         killed: list[Segment] = []
         for i in range(si, ei + 1):
@@ -369,25 +321,14 @@ class Text:
         return killed
 
     def live_chars_between(self, start: CharRef, end: CharRef) -> list[CharRef]:
-        """Every live character from ``start`` to ``end`` inclusive, by
-        identity: what ``delete`` would kill, named rather than killed."""
-        si, so = self.locate(start)
-        ei, eo = self.locate(end)
-        if (ei, eo) < (si, so):
+        """What ``delete`` would kill, by identity."""
+        s, e = self.locate(start), self.locate(end)
+        if e < s:
             raise AnchorError(("range", start, end))
-        out: list[CharRef] = []
-        for i in range(si, ei + 1):
-            sg = self.segs[i]
-            if not sg.live:
-                continue
-            lo = so if i == si else 0
-            hi = eo if i == ei else len(sg.chars) - 1
-            out.extend(sg.ref(j) for j in range(lo, hi + 1))
-        return out
+        return self._live_between(s, e)
 
     def segments_between(self, start: CharRef, end: CharRef) -> list[Segment]:
-        """Every character from ``start`` to ``end`` inclusive, live or dead,
-        as runs: what a mark over that range covers, by identity."""
+        """Every character in ``start..end``, live or dead, as segments."""
         (si, so), (ei, eo) = self.locate(start), self.locate(end)
         out: list[Segment] = []
         for i in range(si, ei + 1):
@@ -397,8 +338,7 @@ class Text:
         return out
 
     def bounds(self, segments: list[Segment]) -> tuple[CharRef, CharRef] | None:
-        """The first and the last of the named characters held here, in
-        sequence order, or None when this Text holds none of them."""
+        """The first and last of the named characters held here, or None."""
         hit: list[tuple[CharRef, CharRef]] = []
         for s in self.segs:
             ov = [(max(s.k0, k0), min(s.k0 + len(s.chars), k0 + n) - 1) for op, k0, n in segments if op == s.op]
@@ -409,9 +349,8 @@ class Text:
 
     def kill(self, segments: list[Segment], *, by: OpId, by_actor: str = "", by_at: str = "",
              again: tuple[OpId, str] | None = None) -> list[Segment]:
-        """Kill exactly the named characters that are live here; nothing that
-        sits between them. Returns what it actually killed. ``again`` is the op
-        (and clock) killing them as ``by`` did, when that is another op."""
+        """Kill exactly the named live characters, nothing between them; return what
+        died. ``again`` is ``(op, at)`` when another op kills them as ``by``."""
         killed: list[Segment] = []
         for op, k0, ln in segments:
             for i in self._isolate_identity(op, k0, ln):
@@ -424,9 +363,8 @@ class Text:
         return killed
 
     def revive(self, segments: list[Segment], *, by: OpId | None = None) -> list[Segment]:
-        """Bring the named dead characters back to life. With ``by`` given, only
-        characters killed by that op (an undo never resurrects what a later op
-        killed). Returns what it revived."""
+        """Revive the named dead characters; with ``by``, only those it killed (an undo
+        never resurrects what a later op killed)."""
         revived: list[Segment] = []
         for op, k0, ln in segments:
             for i in self._isolate_identity(op, k0, ln):
@@ -438,18 +376,13 @@ class Text:
         return revived
 
     def kill_op(self, op: OpId, *, by: OpId, by_actor: str = "", by_at: str = "") -> list[Segment]:
-        """Kill every live character ``op`` minted here: the timeline taking an
-        insert back."""
         segs = [(s.op, s.k0, len(s.chars)) for s in self.segs if s.op == op and s.live]
         return self.kill(segs, by=by, by_actor=by_actor, by_at=by_at) if segs else []
 
-    # ── marks ──────────────────────────────────────────────────────────────
     def set_mark(self, kind: str, attrs: dict, start: CharRef, end: CharRef, on: bool,
                  *, actor: str = "", op: OpId = "", at: str = "", adjoin: bool = True) -> tuple[list[Mark], list[Mark]]:
-        """Toggle a mark over an inclusive identity range. Returns
-        ``(removed, added)``, which is exactly the inverse. A mark turned on
-        merges with one of its kind it overlaps and, unless ``adjoin`` is
-        false, with one it touches (no live character between them)."""
+        """Toggle a mark over ``start..end``; ``(removed, added)`` is exactly the inverse.
+        On merges with an overlapping same mark and, if ``adjoin``, a touching one."""
         self.locate(start)
         self.locate(end)
         if self._before(end, start):
@@ -472,10 +405,8 @@ class Text:
                         pieces = self._cut_out(m, new)
                         self.marks.extend(pieces)
                         added.extend(pieces)
-            # Extending an existing mark keeps that mark's placer: widening a
-            # person's cite by one word does not make it the loop's cite. The
-            # clock is this op's: drift reads `at` as the last time anyone
-            # touched the prose.
+            # Widening keeps the existing placer (a person's cite stays theirs) but takes
+            # this op's clock, which drift reads as the last touch.
             lo, hi = new.start, new.end
             keep_actor, keep_op = actor, op
             merged = False
@@ -507,9 +438,7 @@ class Text:
         return removed, added
 
     def proposals(self, plan: str | None = None, kind: str | None = None) -> list[Mark]:
-        """The proposal records here: every ``suggest_del`` and ``suggest_mark``,
-        or only one plan's, or only one of the two kinds. A verdict acts on
-        these and never has to search the trunk's marks for what it placed."""
+        """The ``suggest_del`` / ``suggest_mark`` records, optionally of one plan or kind."""
         return [m for m in self.marks
                 if m.kind in (PROPOSALS if kind is None else {kind})
                 and (plan is None or m.attrs.get("plan") == plan)]
@@ -521,7 +450,7 @@ class Text:
         return not (self._before(m.end, n.start) or self._before(n.end, m.start))
 
     def _adjacent(self, m: Mark, n: Mark) -> bool:
-        """No live character strictly between them, in either order."""
+        """No live character between them, in either order."""
         return self._next_live(m.end) == self._first_live_from(n.start) or \
             self._next_live(n.end) == self._first_live_from(m.start)
 
@@ -553,7 +482,7 @@ class Text:
         return self.segs[p[0]].ref(p[1])
 
     def _cut_out(self, m: Mark, hole: Mark) -> list[Mark]:
-        """The pieces of ``m`` outside ``hole`` (0, 1 or 2 marks)."""
+        """The 0, 1 or 2 pieces of ``m`` outside ``hole``."""
         out: list[Mark] = []
         if self._before(m.start, hole.start):
             p = self._prev_pos(self.locate(hole.start))
@@ -565,10 +494,8 @@ class Text:
             out.append(m.piece(self._ref_at_pos(p), m.end))
         return out
 
-    # ── structure ──────────────────────────────────────────────────────────
     def split(self, at: CharRef | str) -> "Text":
-        """Split after ``at`` (``START`` = before everything). ``self`` keeps the
-        head; the tail is returned. Marks spanning the cut become two marks."""
+        """Split after ``at``; ``self`` keeps the head, the tail is returned."""
         if at == START:
             cut = 0
         else:
@@ -595,10 +522,8 @@ class Text:
         return tail
 
     def merge(self, tail: "Text") -> CharRef | str:
-        """Move ``tail``'s segments and marks onto the end of ``self``; ``tail``
-        is left empty (one holder per character). Returns the split point that
-        inverts it: the last character of the head, or END if the head was
-        empty. Adjacent same-kind marks across the seam are rejoined."""
+        """Move ``tail``'s segments and marks onto ``self``, leaving it empty. Returns the
+        split point that inverts it (END for an empty head)."""
         at: CharRef | str = self.last_ref() or END
         seam_head, seam_tail = self.last_ref(), tail.first_ref()
         self.segs.extend(tail.segs)
@@ -613,7 +538,6 @@ class Text:
         self._coalesce()
         return at
 
-    # ── serialization ──────────────────────────────────────────────────────
     def to_json(self) -> dict:
         return {"segs": [s.to_json() for s in self.segs], "marks": [m.to_json() for m in self.marks]}
 
@@ -625,5 +549,5 @@ class Text:
         return Text([replace(s) for s in self.segs], [m.piece(m.start, m.end) for m in self.marks])
 
     def sorted_marks_json(self) -> list[dict]:
-        """Marks in sequence order (for order-insensitive equality)."""
+        """Marks in sequence order, for order-insensitive equality."""
         return [m.to_json() for m in sorted(self.marks, key=lambda m: (self.locate(m.start), m.kind, sorted(m.attrs.items())))]
