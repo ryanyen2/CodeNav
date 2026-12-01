@@ -211,7 +211,9 @@ const Cite = Mark.create({
     },
     parseHTML() { return [{ tag: 'span[data-cite]' }]; },
     renderHTML({ mark, HTMLAttributes }) {
-        return ['span', mergeAttributes(HTMLAttributes, { 'data-cite': '', class: 'codoc-cite', 'data-tip': `${String(mark.attrs.symbol).replace('::', ' · ')} · ${/Mac/.test(globalThis.navigator?.platform ?? '') ? '⌘' : 'Ctrl'}-click to open` }), 0];
+        // Underlined faintly so the link shows without a hover; resting on the
+        // words shows their code, and ⌘-click opens it (sources.ts, editor.ts).
+        return ['span', mergeAttributes(HTMLAttributes, { 'data-cite': '', class: 'codoc-cite', 'data-symbol': String(mark.attrs.symbol) }), 0];
     },
 });
 

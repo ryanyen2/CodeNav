@@ -12,8 +12,8 @@ file describes `vscode-codoc/src` as it is. The projection and the ops are defin
 | part | where | does |
 |---|---|---|
 | The page | `src/web/editor/app.ts`, one bundle | Outline, bar, document, comment margin, overview ruler. Driven by the host's messages. |
-| The VS Code host | `src/host/provider.ts`, a custom editor on `.codoc/tree.codoc` | Posts `projection.json` and `status.json` when they change. Appends the page's submissions to `inbox/ide.jsonl` and posts back the acks from `inbox/ide.ack.jsonl`. Answers a `history` request with `history.json`. Sets the language with `codoc lang <tag>`. Opens the code a citation names. Runs `codoc realize` in a terminal. Adds `terminal: true` to the status. |
-| The hub host | `src/web/hub.ts` in the browser, `codoc serve` on the server | The same messages over `POST /api/message` and the SSE stream at `/api/events`. Submissions go to `inbox/hub-<login>.jsonl`. `realize` and `open-cite` are refused; the status carries `terminal: false`. |
+| The VS Code host | `src/host/provider.ts`, a custom editor on `.codoc/tree.codoc` | Posts `projection.json` and `status.json` when they change. Appends the page's submissions to `inbox/ide.jsonl` and posts back the acks from `inbox/ide.ack.jsonl`. Answers a `history` request with `history.json`. Sets the language with `codoc lang <tag>`. Opens the code a citation names beside the tree, with the symbol's lines selected, and answers a `peek` with those lines (`host/symbol.ts`, `symbolRange`; a path outside the repository is refused). Runs `codoc realize` in a terminal. Adds `terminal: true` to the status. |
+| The hub host | `src/web/hub.ts` in the browser, `codoc serve` on the server | The same messages over `POST /api/message` and the SSE stream at `/api/events`. Submissions go to `inbox/hub-<login>.jsonl`. `realize` and `open-cite` are refused; the status carries `terminal: false`, so the page sends no `peek` and shows no code preview. |
 | The extension | `src/extension.ts`, `src/host/` | Registers the editor and the commands, keeps a daemon running for the repository, shows its status, runs setup. |
 
 The messages between page and host are in `src/wire.ts`. `tree.codoc` is only the file VS
@@ -53,7 +53,9 @@ marks    := bold | code | link{href} | cite{symbol} | comment{block}
 - The person sets `bold`, `code`, `link` and `cite`, and the recorder sends them. The
   projection sets `comment`; the recorder never sends it. Every mark except `bold` is
   non-inclusive, so typing at its end is outside it.
-- A citation is a mark over ordinary text, so its label is editable and attributed.
+- A citation is a mark over ordinary text, so its label is editable and attributed. The
+  words read as prose with a faint dotted underline, so the link shows without a hover;
+  the block's source chip (section 7) names the code.
 - Attribution and plan membership are not in the document. They are read from the
   projection's runs and claims and drawn as decorations.
 
@@ -181,6 +183,30 @@ After every ack the projection in hand is adopted again, so a block released by 
 read when the projection already contains its op.
 
 ## 7. Drawing
+
+**Sources** (`sources.ts`). Every block that cites code ends with a chip, a widget that is
+not part of the words: a heading's sources are the symbols its feature binds (a theme's, the
+symbols bound under it), a paragraph's or list item's are the symbols its `cite` marks name,
+and those an open plan proposes to cite (a `marked` claim's `symbol`), so a proposal shows its
+code before the verdict. The chip names the first source at the level its section does not
+already say, since a theme gathers folders, a feature is about a file and a statement about a
+function in it: a theme's folder (or its file, when all its code is one), a heading's file
+(`ledger.py +1`), and a statement's function (`Ledger.balances`), with its file
+(`cli.py › main`) only when the section's code spans several files or the function is in
+another one. `+n` counts the other sources at that level.
+
+Resting on a chip, or pressing it, opens a magnifier over the code: the whole file (a long
+file is cut to 3000 lines around the symbol), coloured as code from the VS Code theme
+(`highlight.ts`), scrolled to the cited lines, which stay bright while the rest is dimmed. A
+chip whose code is in several files has a tab per file in the card's foot, beside the file's
+path. The card has a fixed size and is placed once, under the chip or over it when the view
+has no room below, so nothing under the pointer moves while code arrives or a tab is chosen.
+The block's cited words are lit while it is open, a decoration and never a class on the page's
+own DOM, which ProseMirror would undo. A click on a cited line opens that symbol; anywhere
+else in the code, the file. Code opens as a tab in one editor group beside the tree, the group
+it opened in last (`provider.ts`, `codeGroup`). The cited words themselves open no card: they
+carry a faint dotted underline, and ⌘-click opens their code. On the hub, which reads no
+code, the card says the code shows in VS Code.
 
 Everything drawn is a decoration from the projection (`calc/claims.ts`,
 `editor/decorations.ts`). Every paint on the prose is one of its feature's `claims`
@@ -360,8 +386,8 @@ group's mark shows it instead. Such an outline has a filter, a search icon on a 
 | ⌘F, ⌘⌥F or ⌘H | Find; Find and Replace (`find.ts`). Matches stay inside a block; a replacement is ordinary typing. |
 | `/` | In the document, the block menu (section 4); anywhere else, the outline's filter when it has one. |
 | Mod-B, Mod-E, Mod-K | Bold, code, link (section 4). |
-| `@` | The citation picker: up to 8 bound symbols from the projection's bindings, filtered by the typed query. A pick replaces `@query` with the symbol's name under a `cite` mark. |
-| ⌘-click on a citation | Opens the code; on the hub, says the code opens in VS Code. A plain click puts the caret in the words. |
+| `@` | The citation picker: up to 8 bound symbols from the projection's bindings, filtered by the typed query. A pick replaces `@query` with the symbol's name under a `cite` and a `code` mark. |
+| ⌘-click on a citation | Opens the code as a tab in the code group beside the tree (the symbol is read off the words' element, so the click never selects the block); on the hub, says the code opens in VS Code. A plain click puts the caret in the words. |
 
 On Windows and Linux, ⌘ is Ctrl, in the keys and in the labels that name them.
 
@@ -396,7 +422,7 @@ src/web/calc/               pure, no DOM
                             paste keeps each line of prose a paragraph
 src/web/editor/             ProseMirror (TipTap schema)
   schema.ts, keymap.ts, commands.ts, paste.ts, guards.ts, outbox.ts, adoption.ts,
-  decorations.ts, drag.ts, find.ts, menus.ts, comments.ts, timeline.ts, undo.ts,
+  decorations.ts, drag.ts, find.ts, menus.ts, sources.ts, comments.ts, timeline.ts, undo.ts,
   ruler.ts (the ruler and the ladder), table.ts, palette.ts, editor.ts (mountEditor), app.ts (the page)
 ```
 

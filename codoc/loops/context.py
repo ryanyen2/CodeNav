@@ -12,9 +12,10 @@ Every feature entry is block-keyed: its description is a list of
 from __future__ import annotations
 
 from codoc.calculus import block_md
-from codoc.calculus.derive import block_spec, block_written_by, kind_words, markdown, phase
+from codoc.calculus.derive import block_spec, block_written_by, field_text, kind_words, markdown, phase
 from codoc.calculus.doc import BUILTIN, HEADING, PROSE, SOURCE, parent_of
 from codoc.calculus.store import Store
+from codoc.calculus.text import COMMENT
 from codoc.index.graph import Graph
 
 RECENT_OPS = 5      # the latest ops on the seed features a pass is shown
@@ -64,6 +65,14 @@ def written_by(store: Store, fid: str) -> str:
     return next((a for a in reversed(authors) if a), "")
 
 
+def notes(store: Store, fid: str) -> list[dict]:
+    """The open margin notes on the feature's blocks, as ``[{id, text}]``:
+    ``id`` the block a note is on, ``text`` its words."""
+    return [{"id": str(b.content.get("anchor") or ""), "text": field_text(b, "body", "live", store).strip()}
+            for b in store.body(fid)
+            if b.kind == COMMENT and b.content.get("scope") == "note" and b.content.get("status") != "resolved"]
+
+
 def description_blocks(store: Store, fid: str, kinds: frozenset = PROSE | SOURCE, *, mode: str = "rejected") -> list[dict]:
     """The feature's description as ``[{id, text}]``, one entry per block, in
     a read mode (``rejected``; the reflect pass reads ``loop``). ``text`` is
@@ -90,6 +99,8 @@ def feature_entry(store: Store, fid: str, *, full: bool = True, mode: str = "rej
         if kinds := [w for b in store.body(fid) if b.kind not in BUILTIN and b.layout.flow
                      if (w := kind_words(b, store))]:
             entry["kind_blocks"] = kinds
+        if n := notes(store, fid):
+            entry["notes"] = n
         entry["bindings"] = sorted(b.symbol for b in store.bindings.values() if b.feature == fid)
         wb = written_by(store, fid)
         if wb:

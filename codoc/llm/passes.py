@@ -45,12 +45,14 @@ from codoc.llm.provider import LLMConfig, fast_llm_config
 _log = logging.getLogger(__name__)
 
 
-def _call(name: str, config: LLMConfig | None, *, doc_language: DocLanguage | None = None, **values) -> dict | list:
+def _call(name: str, config: LLMConfig | None, *, doc_language: DocLanguage | None = None, fix: str = "",
+          **values) -> dict | list:
     """Fill prompt ``name`` with ``values`` and run it. Everything before the
-    template's last cache break is sent as the cached prefix."""
+    template's last cache break is sent as the cached prefix. ``fix`` is added
+    at the end: the faults an earlier answer to the same request had."""
     prefix_tpls, volatile_tpl = split_prompt(load_prompt(name, doc_language=doc_language))
     prefix_parts = [format_prompt(t, **values) for t in prefix_tpls]
-    return run_agent(format_prompt(volatile_tpl, **values), config, prefix_parts=prefix_parts)
+    return run_agent(format_prompt(volatile_tpl, **values) + fix, config, prefix_parts=prefix_parts)
 
 
 def raw_ops(raw: dict | list) -> list[dict]:
@@ -146,9 +148,9 @@ def format_brief(brief: dict | None) -> str:
 
 
 def propose_file_features_raw(file, chunks, edges, existing_titles, *, repo_name="codebase", config=None,
-                              why=None, brief=None, doc_language=None) -> list[dict]:
+                              why=None, brief=None, doc_language=None, fix="") -> list[dict]:
     return raw_ops(_call(
-        "bootstrap_file", config or fast_llm_config(), doc_language=doc_language,
+        "bootstrap_file", config or fast_llm_config(), doc_language=doc_language, fix=fix,
         repo_name=repo_name, file=file,
         chunks=json.dumps(chunks, indent=2, sort_keys=True, ensure_ascii=False),
         edges=json.dumps(edges, indent=2, sort_keys=True, ensure_ascii=False),
@@ -160,9 +162,9 @@ def propose_file_features_raw(file, chunks, edges, existing_titles, *, repo_name
 
 
 def propose_organization_raw(features, edges, *, repo_name="codebase", config=None, flows=None,
-                             brief=None, doc_language=None) -> list[dict]:
+                             brief=None, doc_language=None, fix="") -> list[dict]:
     return raw_ops(_call(
-        "bootstrap_org", config, doc_language=doc_language,
+        "bootstrap_org", config, doc_language=doc_language, fix=fix,
         repo_name=repo_name,
         features=json.dumps(features, indent=2, ensure_ascii=False),
         edges=json.dumps(edges, indent=2, ensure_ascii=False),
@@ -181,13 +183,14 @@ def propose_tree_update_raw(
     repo_name: str = "codebase",
     config: LLMConfig | None = None,
     doc_language: DocLanguage | None = None,
+    fix: str = "",
 ) -> list[dict]:
     """The model's ops as plain dicts in the prompt's JSON shape (``kind``,
     ``feature_id``, ``blocks``…). The reflect pass interprets them. A reply
     that cannot be parsed yields no ops rather than failing the pass."""
     try:
         raw = _call(
-            "tree_update", config or fast_llm_config(), doc_language=doc_language,
+            "tree_update", config or fast_llm_config(), doc_language=doc_language, fix=fix,
             repo_name=repo_name,
             changes=json.dumps(changes, indent=2, sort_keys=True, ensure_ascii=False),
             subtree=json.dumps(subtree, indent=2, sort_keys=True, ensure_ascii=False),

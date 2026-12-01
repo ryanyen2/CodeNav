@@ -35,6 +35,8 @@ may name them by alias or by id.
 """
 from __future__ import annotations
 
+import json
+
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -50,6 +52,7 @@ from codoc.index.graph import Graph
 from codoc.llm.provider import cost_since, spent
 from codoc.loops.context import aliases, impacted_features, owner_of, renamed, select_context
 from codoc.loops.edits import PLAN_KIND, Change, Compiler, delete_open, title_from_file
+from codoc.loops.lint import checked, comments
 from codoc.workspace import Workspace
 
 MAX_ADDED_PER_CALL = 25
@@ -195,11 +198,15 @@ def reflect(ws: Workspace, cs: ChangeSet, graph: Graph, *, propose, repo_name: s
     mark = spent()
     for batch in _batches(added_unbound, MAX_ADDED_PER_CALL) or [[]]:
         changes["added"] = [{"symbol": a.symbol, "source": (a.source or "")[:600]} for a in batch]
-        fresh = propose(changes, subtree, titles, repo_name=repo_name, config=config, doc_language=doc_language)
+        # A reason must come from what states one: the changed code's comments and docstrings, or the
+        # descriptions around it, which may give a reason an earlier pass or a person wrote.
+        shown = [comments(c.get("source", "")) for k in ("added", "modified") for c in changes.get(k, [])]
+        fresh, again = checked(propose, changes, subtree, titles, repo_name=repo_name, config=config,
+                               doc_language=doc_language, evidence="\n".join([*shown, json.dumps(subtree, ensure_ascii=False)]))
         raw_ops.extend(fresh or [])
         titles = titles + [{"id": "(proposed this pass)", "title": o.get("title"), "parent_id": o.get("parent_id")}
                            for o in (fresh or []) if isinstance(o, dict) and o.get("kind") == "add_node" and o.get("title")]
-        res.llm_calls += 1
+        res.llm_calls += 1 + again
     res.cost = cost_since(mark)
     raw_ops = renamed(raw_ops, {a: real for real, a in names.items()})
     # A rationale becomes the plan note a person reads: an alias in it reads as
@@ -370,7 +377,15 @@ def _land(p: _Pass, change: Change) -> bool:
         p.res.refused.extend(done.refused)
         if done.plan and done.plan != own:
             p.res.plans.append(done.plan)
+        elif done.ops and not done.plan:
+            p.res.auto["amend"] += 1           # a small rewording, on the trunk
         return bool(done.ops)
+    if change.kind == "note":
+        # The loop's own aside in the margin: on the trunk, since it changes no word of the prose.
+        if not any(o.conflict is None for o in p.submit(change.bodies, caused_by=cause)):
+            return False
+        p.res.auto["note"] += 1
+        return True
     if change.kind == "delete_node" and delete_open(p.store, fid):
         return False          # already proposed for deletion in this pass or an earlier one
     pid = p.open_plan(kind=PLAN_KIND[change.kind], target=fid, note=change.note)

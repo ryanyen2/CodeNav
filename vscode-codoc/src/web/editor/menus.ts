@@ -140,9 +140,10 @@ export class Menus {
             run: () => {
                 const { state } = this.view;
                 const to = state.selection.from;
-                const mark = state.schema.marks.cite.create({ symbol: c.symbol });
-                let tr = state.tr.replaceWith(t.from, to, state.schema.text(c.label, [mark]));
-                tr = tr.setSelection(TextSelection.create(tr.doc, t.from + c.label.length)).removeStoredMark(mark);
+                // A symbol's name, set as code: a cite alone reads as prose.
+                const mark = state.schema.marks.cite.create({ symbol: c.symbol }), code = state.schema.marks.code.create();
+                let tr = state.tr.replaceWith(t.from, to, state.schema.text(c.label, [mark, code]));
+                tr = tr.setSelection(TextSelection.create(tr.doc, t.from + c.label.length)).removeStoredMark(mark).removeStoredMark(code);
                 this.view.dispatch(tr);
             },
         }));

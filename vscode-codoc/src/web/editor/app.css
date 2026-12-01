@@ -181,9 +181,51 @@ button { font: inherit; color: inherit; }
 .codoc-h4, .codoc-h5, .codoc-h6 { font-size: 1em; }
 .codoc-paragraph { margin: 0 0 calc(var(--L) * .6); }
 .codoc-focus { font-weight: 700; }
-.codoc-code, .codoc-cite { font-family: var(--mono); font-size: .84em; letter-spacing: -.01em; color: inherit; background: none; padding: 0; border-radius: 0; }
-.codoc-cite { cursor: pointer; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .28em; text-decoration-color: color-mix(in srgb, var(--fg) 26%, transparent); transition: text-decoration-color .12s var(--ease); }
+.codoc-code { font-family: var(--mono); font-size: .84em; letter-spacing: -.01em; color: inherit; background: none; padding: 0; border-radius: 0; }
+/* Cited words read as prose with a faint dotted underline, so the link shows
+   without a hover. Resting on them shows their code; the block's chip lists
+   every source; either lights the words that cite it. */
+.codoc-cite { text-decoration: underline dotted 1.5px; text-decoration-color: color-mix(in srgb, var(--fg) 38%, transparent); text-underline-offset: .22em; transition: text-decoration-color .12s var(--ease); }
 .codoc-cite:hover { text-decoration-color: var(--fg); }
+.codoc-lit { border-radius: 3px; background: color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 10%, transparent); }
+
+/* ── sources: a chip at the end of a block that cites code (sources.ts) ── */
+.codoc-src {
+    display: inline-flex; align-items: baseline; gap: 3px; margin-left: 6px; padding: 0 6px; border-radius: 5px;
+    background: var(--fill); color: var(--muted); font: 400 11px/18px var(--mono); letter-spacing: 0; vertical-align: 1px;
+    white-space: nowrap; cursor: pointer; user-select: none; transition: background-color .12s var(--ease), color .12s var(--ease);
+}
+.codoc-heading .codoc-src { vertical-align: middle; }
+.codoc-src:hover, .codoc-src.is-open { background: var(--press); color: var(--fg); }
+.codoc-src-label { min-width: 0; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; }
+.codoc-src-more { flex: none; color: var(--soft); }
+.codoc-src:hover .codoc-src-more, .codoc-src.is-open .codoc-src-more { color: var(--muted); }
+/* The magnifier a chip opens (sources.ts): the whole file, coloured as code by
+   the VS Code theme, the cited lines bright and the rest dimmed. A fixed size,
+   so nothing under the pointer moves while code arrives or a tab is chosen. */
+.codoc-peek { position: absolute; z-index: 8; height: 300px; display: flex; flex-direction: column; padding: 0; overflow: hidden; box-sizing: border-box; }
+.codoc-peek-code {
+    flex: 1; min-height: 0; margin: 0; padding: 6px 0; overflow: auto; cursor: pointer; tab-size: 4;
+    font: 12px/1.6 var(--vscode-editor-font-family, var(--mono)); color: var(--vscode-editor-foreground, var(--fg));
+    background: var(--vscode-editor-background, var(--raised));
+}
+.codoc-peek-line { padding: 0 14px 0 0; white-space: pre; opacity: .38; transition: opacity .12s var(--ease); }
+.codoc-peek-line.is-cited { opacity: 1; background: color-mix(in srgb, var(--fg) 6%, transparent); box-shadow: inset 2px 0 0 var(--soft); }
+.codoc-peek-no { display: inline-block; width: 4ch; margin-right: 14px; text-align: right; color: var(--vscode-editorLineNumber-foreground, var(--soft)); user-select: none; }
+.codoc-peek-note { padding: 10px 14px; color: var(--muted); font: 12.5px/1.5 var(--sans); white-space: normal; }
+.tok-k { color: var(--vscode-debugTokenExpression-boolean, #0000ff); }
+.tok-s { color: var(--vscode-debugTokenExpression-string, #a31515); }
+.tok-n { color: var(--vscode-debugTokenExpression-number, #098658); }
+.tok-f { color: var(--vscode-symbolIcon-functionForeground, #795e26); }
+.tok-d { color: var(--vscode-debugTokenExpression-name, #9b46b0); }
+.tok-c { color: var(--vscode-descriptionForeground, #6b6b6b); font-style: italic; }
+.codoc-peek-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; padding: 6px 12px; border-top: 1px solid var(--hair); color: var(--muted); font-size: 12px; }
+.codoc-peek-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 11.5px; }
+.codoc-peek-tabs { display: flex; gap: 2px; flex: none; }
+.codoc-peek-tabs.is-hint { color: var(--soft); }
+.codoc-peek-tab { border: 0; border-radius: 5px; padding: 1px 7px; background: none; color: var(--muted); font: 11.5px/1.6 var(--mono); cursor: pointer; }
+.codoc-peek-tab:hover { background: var(--fill); color: var(--fg); }
+.codoc-peek-tab.is-on { background: var(--press); color: var(--fg); }
 .codoc-consult { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .2em; text-decoration-color: color-mix(in srgb, var(--fg) 35%, transparent); }
 
 /* list items: indented by level; a bullet or the number the page computed (data-n) in the gutter */
@@ -194,7 +236,9 @@ button { font: inherit; color: inherit; }
 .codoc-numbered::after { content: attr(data-n); font-variant-numeric: tabular-nums; }
 
 /* tables, diagrams and code: raw lines in the code face, on a faint wash */
-.codoc-source { margin: .3em 0 1em; padding: 12px 16px; border-radius: 8px; background: var(--well); font: .82em/1.55 var(--mono); white-space: pre; overflow-x: auto; tab-size: 4; }
+.codoc-source { margin: .3em 0 1em; padding: 12px 16px; border-radius: 8px; background: var(--well); font: .82em/1.55 var(--mono); white-space: pre; tab-size: 4; }
+/* The code scrolls, not the block: a block that clips its overflow would clip its own drag handle. */
+.codoc-source > code { display: block; overflow-x: auto; }
 .codoc-source::after { content: attr(data-label); position: absolute; top: 8px; right: 12px; font: 700 10px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); pointer-events: none; opacity: 0; transition: opacity .15s var(--ease); }
 .codoc-source:hover::after, .codoc-source.ProseMirror-selectednode::after, .codoc-source:focus-within::after { opacity: 1; }
 .codoc-source code { font: inherit; color: inherit; background: none; padding: 0; border-radius: 0; }
@@ -250,7 +294,7 @@ button { font: inherit; color: inherit; }
 .codoc-code-added { background: color-mix(in srgb, var(--added) 11%, transparent); }
 /* A code span is set smaller than the prose, so its wash would be a shorter
    band; padding on an inline box widens the band without moving a line. */
-.codoc-code > .codoc-paint, .codoc-cite > .codoc-paint, .codoc-code.codoc-paint, .codoc-cite.codoc-paint { padding-block: .13em; }
+.codoc-code > .codoc-paint, .codoc-code.codoc-paint { padding-block: .13em; }
 
 /* beside a heading, the outline's clock while the agent has the feature */
 .codoc-marker { position: absolute; left: -26px; top: .35em; width: 14px; height: 14px; display: grid; place-items: center; color: var(--muted); }
@@ -262,7 +306,7 @@ button { font: inherit; color: inherit; }
 
 /* comments: the anchored words, and the thread beside them */
 .codoc-comment { background: color-mix(in srgb, var(--note) 14%, transparent); }
-.codoc-comment .codoc-code, .codoc-comment .codoc-cite { padding-block: .13em; }
+.codoc-comment .codoc-code { padding-block: .13em; }
 .is-thread-active .codoc-comment, .codoc-comment.is-active { background: color-mix(in srgb, var(--note) 26%, transparent); }
 
 /* drag handles, as a pseudo-element on the block itself (a widget per block
@@ -356,6 +400,9 @@ button { font: inherit; color: inherit; }
 .codoc-card:hover, .codoc-card.is-active, .codoc-card.is-draft, .codoc-card:focus-within { color: var(--fg); }
 .codoc-card.is-pop { width: min(300px, calc(100vw - 48px)); padding: 12px 14px; color: var(--fg); background: var(--raised); border: 1px solid var(--press); border-radius: 12px; box-shadow: var(--raise); animation: codoc-in .12s var(--ease); }
 .codoc-card-quote { display: none; }
+/* A note from codoc: an aside on a detail the prose leaves to the code. It asks for nothing, so it is quieter than a request. */
+.codoc-card.is-note { font-size: 12.5px; }
+.codoc-card.is-note .codoc-card-who { color: var(--muted); }
 .codoc-card-msg { margin: 0 0 8px; }
 /* A byline, as a post's: the name in small capitals, the time beside it. */
 .codoc-card-who { display: block; margin-bottom: 1px; font-weight: 700; color: var(--fg); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; }

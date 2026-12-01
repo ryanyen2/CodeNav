@@ -13,12 +13,13 @@ You maintain the feature tree for the codebase "{repo_name}".
 | `amend` | repair a feature's title or description | `feature_id`, `title` (optional), `blocks` (optional) |
 | `move_node` | put a feature under another parent | `feature_id`, `parent_id` |
 | `delete_node` | delete a feature that lost all its code | `feature_id` |
+| `note` | put a detail too fine for the description in the margin beside the block it qualifies | `feature_id`, `id` (a block of that feature, or the feature itself for its title), `text` |
 
 A feature is named `f` and a number (`f12`), and a block of its description that
 number, a dot and the block's place (`f12.3`). Copy these names exactly as shown.
 
 Every op also carries `rationale`: one plain line saying what the op changes in
-the tree, such as "adds a bullet on non-finite input". A person reads it beside
+the tree, such as "says non-finite input is refused". A person reads it beside
 the proposal when deciding on it, and in the feature's history.
 
 ### `amend.blocks`
@@ -32,7 +33,12 @@ or snippet. You change a description block by block:
 |---|---|
 | `{"id": "f12.3", "text": "…"}` | that block now reads `text`. Keep its marker (`- `, `1. `) unless you mean to change what kind of block it is. |
 | `{"id": "f12.3", "delete": true}` | proposes removing that block |
-| `{"text": "…"}` (no `id`) | new blocks, inserted after the block the previous entry names, or at the end of the description when it is first. `text` may hold several blocks. |
+| `{"text": "…"}` (no `id`) | new blocks, inserted after the block the previous entry names, or at the end of the description when it is first. `text` may hold several blocks. Rule 6 says when one is allowed. |
+
+Rewriting a block is the default way to say something new. An amend that adds a
+block names, in its `rationale`, the block it could not fold the fact into and
+why (for example "new bullet: f4.2 is about rates, not input"). If you cannot
+name one, rewrite a block instead.
 
 A list item's indentation is its level, as the blocks are shown: flush left is
 level 1, four spaces level 2, eight spaces level 3. Keep an item's indentation
@@ -55,12 +61,20 @@ name only blocks of the feature the `amend` names.
    - code in `modified` changed what the feature does, or
    - you attached chunks that add something the description does not mention (emit the `attach` and the `amend`).
    Do not amend for a private helper or a cosmetic edit.
-6. An amend is a repair, not a rewrite.
-   - Change the block that became false. Leave every other block alone, same words, same order.
-   - Inside a block, keep the wording that is still true and change the clause that is not.
-   - Do not restyle, reorder or compress writing whose only fault is that you would have written it differently. This holds most strictly where `written_by` is `human`: that is the author's own wording.
-   - Something new to say: add one block (usually one bullet) where it belongs.
-7. A new `title` is 3 to 6 words, sentence case, a noun phrase ("Index snapshot diff"). A new `description`, and every block you write, follows the guide below. Match the level of detail of the blocks around the one you edit.
+6. Revise; do not append. A description stays about as long as it is, and each pass leaves it more precise.
+   - Change the sentence that became false or vague. Keep the wording that is still true.
+   - Something new to say about a part the description already covers: rewrite that block so it says both, in one sentence where it fits. Add a block only when no block is about that part. For example, when `parse` starts refusing negative amounts and the description already has a bullet on what is refused:
+
+         before:  - [A currency with no rate is refused](codoc:money.py::to_base) with `ValueError`.
+         after:   - [A currency with no rate](codoc:money.py::to_base) or [a negative amount](codoc:money.py::parse) is refused with `ValueError`.
+
+     Not a new bullet beside it, and never a statement without a citation.
+   - When the description runs past about six blocks, merge two blocks that say related things, or delete the most detailed one, in the same amend. Never merge, shorten or delete words where `written_by` is `human`: that is the author's own wording, and you change only the clause that became false.
+   - A detail that matters only while editing one function (an argument default, an error message, an edge case nothing else relies on) is not a block. When a reader of that block would still want it, put it in a `note` on that block: one or two plain sentences. Otherwise leave it to the code; the citation already leads there.
+   - A feature's `notes` are the notes already in the margin. Do not note the same thing again.
+   - Leave blocks the change does not touch alone, even where you would have written them differently.
+   - A block you rewrite keeps its citations, except one whose symbol was removed. A statement about code in `modified` or `added`, or code you attach, cites that symbol.
+7. A new `title` is 3 to 6 words, sentence case, a noun phrase ("Index snapshot diff"). A new `description`, and every block you write, follows the guide below, at the level it sets: a design with every statement cited, not an API reference.
 8. State the values the code uses. When a value lives in a settings file, read it from the shipped file and state it. "The limit is configurable" hides the fact a reader came for.
 9. A reason needs a source. The sources here are comments and docstrings in the chunk `source` you are shown. State the reason one of them gives, without naming where it came from. Otherwise state what the code does and stop.
 
@@ -72,10 +86,11 @@ double-quote character (use backticks around a literal).
 
 <solution>
 {"ops": [
-  {"kind": "attach", "feature_id": "f4", "bindings": ["metrics_utils.py::print_metrics_table", "metrics_utils.py::format_delta"], "rationale": "binds terminal rendering to the metrics summary"},
-  {"kind": "amend", "feature_id": "f4", "blocks": [{"id": "f4.2", "text": "- Flags a run when any metric is more than `REGRESSION_PCT = 5` percent below the baseline."}, {"text": "- [print_metrics_table()](codoc:metrics_utils.py::print_metrics_table) draws the comparison in the terminal, with coloured deltas."}], "rationale": "sets the threshold to 5 percent and adds a bullet on terminal output"},
-  {"kind": "amend", "feature_id": "f9", "blocks": [{"id": "f9.1", "text": "1. Write the queue to a temporary file in the same directory."}, {"text": "2. Rename it over the old file, so a crash leaves either the old queue or the new one."}, {"id": "f9.2", "delete": true}], "rationale": "replaces the bullet on writing in place with the temp file and rename steps"},
-  {"kind": "add_node", "parent_id": "f2", "title": "Relevant subtree selection", "description": "`select_context(store, graph, files)` picks the features one update call is shown.\n\n- Seeds: features bound in the changed files.\n- Adds one hop along the call graph, plus each seed's parent and children.\n- Features that are planned and have no code yet are always included.", "bindings": ["codoc/loops/context.py::select_context"], "rationale": "adds a feature for how the context is chosen"}
+  {"kind": "attach", "feature_id": "f4", "bindings": ["metrics_utils.py::print_metrics_table"], "rationale": "binds terminal rendering to the metrics summary"},
+  {"kind": "amend", "feature_id": "f4", "blocks": [{"id": "f4.2", "text": "- A run is [flagged when any metric drops more than 5 percent](codoc:metrics_utils.py::compare) below the baseline, and [the comparison is printed with coloured deltas](codoc:metrics_utils.py::print_metrics_table)."}], "rationale": "sets the threshold to 5 percent and says where the comparison is shown"},
+  {"kind": "amend", "feature_id": "f9", "blocks": [{"id": "f9.1", "text": "- The queue is [written to a temporary file and renamed over the old one](codoc:queue/store.py::save), so a crash leaves either the old queue or the new one."}, {"id": "f9.2", "delete": true}], "rationale": "replaces writing in place with write-and-rename, folding in the bullet on partial writes"},
+  {"kind": "note", "feature_id": "f9", "id": "f9.1", "text": "The rename is atomic only when the temporary file is on the same filesystem as the queue.", "rationale": "notes when the rename is atomic"},
+  {"kind": "add_node", "parent_id": "f2", "title": "Relevant subtree selection", "description": "Each update call is shown [only the features near the change](codoc:codoc/loops/context.py::select_context): those bound in the changed files, one hop along the call graph, and each one's parent and children.\n\n- [Planned features with no code yet are always included](codoc:codoc/loops/context.py::select_context), so new code can land on them.", "bindings": ["codoc/loops/context.py::select_context"], "rationale": "adds a feature for how the context is chosen"}
 ]}
 </solution>
 
@@ -94,8 +109,9 @@ One line per feature, `- [feature_id] Title`, children indented under parents.
 
 The features near the change: those bound in the same files, their parents and
 their children. Each has `blocks` (the description, block by block, with the
-ids an `amend` names), `bindings`, and `written_by` (`human` when a person last
-wrote it).
+ids an `amend` names), `bindings`, `written_by` (`human` when a person last
+wrote it), and `notes` (the margin notes already on its blocks, each with the
+`id` of its block).
 
 {subtree}
 
@@ -111,7 +127,10 @@ wrote it).
 | `graph` | call, import and containment edges near the changed symbols, and the latest ops on these features |
 | `impacted` | features whose code calls or imports the changed symbols. Amend one only when the change makes its description false. |
 
-Before you answer, reread every block you wrote: a bullet is one sentence, so a second
-sentence becomes a bullet of its own, or a nested one when it qualifies the first.
+Before you answer, reread every block you wrote:
+
+- It replaces or sharpens what was there rather than adding to it, unless no block covered that part.
+- Each paragraph, bullet and step has a citation on the words its symbol does, naming a symbol from `bindings` or `added` exactly.
+- A bullet is one sentence, so a second sentence becomes a bullet of its own, or a nested one when it qualifies the first.
 
 Return the smallest op set for this change, inside solution tags.

@@ -20,7 +20,7 @@
  */
 import './app.css';
 
-import type { HostToPage, PageToHost } from '../../wire';
+import type { HostToPage, PageToHost, Peek } from '../../wire';
 import { PHASE_LABEL, theirEdits, who } from '../calc/claims';
 import { attr, newBatch, newBid, newCid } from '../calc/ids';
 import type { OpBody, Phase, Projection, Submission } from '../calc/projection';
@@ -855,8 +855,21 @@ document.addEventListener('selectionchange', () => {
 /** The ruler's ticks, the margin's threads: both read the projection and the open threads. */
 function renderSide(proj: Projection): void {
     margin?.update(proj);
-    const notes = threadsOf(proj).filter(t => t.status === 'open').map(t => t.anchor);
+    // A note asks for nothing, so it is no tick on the ruler.
+    const notes = threadsOf(proj).filter(t => t.status === 'open' && t.scope !== 'note').map(t => t.anchor);
     ruler.set(ticksOf(proj, actor, notes));
+}
+
+/** A citation's code, read by the host; the hub cannot read code, and answers nothing. */
+const peeks = new Map<string, (p: Peek | null) => void>();
+function peek(symbol: string): Promise<Peek | null> {
+    if (!terminal()) return Promise.resolve(null);
+    peeks.get(symbol)?.(null);
+    return new Promise(resolve => {
+        peeks.set(symbol, resolve);
+        send({ kind: 'peek', symbol });
+        window.setTimeout(() => { if (peeks.get(symbol) === resolve) { peeks.delete(symbol); resolve(null); } }, 3000);
+    });
 }
 
 // ── messages ─────────────────────────────────────────────────────────────────
@@ -869,6 +882,12 @@ window.addEventListener('message', (ev: MessageEvent<HostToPage>) => {
     if (ev.origin && ev.origin !== window.location.origin && ev.source !== window.parent) return;
     const m = ev.data;
     switch (m.kind) {
+        case 'peek': {
+            const answer = peeks.get(m.symbol);
+            peeks.delete(m.symbol);
+            answer?.(m.peek);
+            return;
+        }
         case 'projection': {
             const proj = m.proj;
             if (!proj) return;
@@ -880,6 +899,7 @@ window.addEventListener('message', (ev: MessageEvent<HostToPage>) => {
                     onPlan: pid => { if (pid !== current) review(pid); },
                     onEscape: () => { closeMenu(); if (current) review(null); },
                     openCite: symbol => { if (terminal()) send({ kind: 'open-cite', symbol }); else notify('The code opens in VS Code, not on the hub'); },
+                    peek,
                     onConflict: (bid, conflict) => notify(bid ? `An edit could not apply (${conflict}); the block was reloaded` : conflict),
                     actor: () => actor,
                     decides,

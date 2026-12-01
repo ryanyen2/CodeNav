@@ -59,6 +59,23 @@ describe('the margin', () => {
         expect(offered('human:gh:mallory')).toBe(false);
         expect(offered('human:gh:alice')).toBe(true);
     });
+
+    it('draws a note from codoc beside its block, with no mark on the words and nothing to hand off', () => {
+        const m = mount([block('h', 'heading', 'T'), block('p1', 'paragraph', 'one two')]);
+        const note = { id: 'n1', kind: 'comment', level: 0, rank: 'n1', head: 1, fields: {
+            thread: 'n1', anchor: 'p1', anchor_text: 'one two', scope: 'note', status: 'open', body: { text: 'Only on POSIX.', spans: [],
+            runs: [{ op: 'n1:0', k0: 0, start: 0, end: 14, actor: 'loop', at: '1', plan: null }] } } };
+        const page = document.createElement('div');
+        document.body.append(page);
+        const margin = new Margin(page, () => m.view, { submit: () => undefined, build: () => undefined,
+            newBid: () => 'c-new', featureOf: () => 'h', me: () => ({ actor: 'human:a', decides: true }) });
+        margin.update(proj([block('h', 'heading', 'T'), block('p1', 'paragraph', 'one two'), note]));
+        const card = page.querySelector('.codoc-card') as HTMLElement;
+        expect(card.classList.contains('is-note')).toBe(true);
+        expect(card.dataset.anchor).toBe('p1');
+        expect(card.querySelector('.codoc-card-who')?.textContent).toBe('codoc');
+        expect([...card.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Reply', 'Resolve']);
+    });
 });
 
 // A card over the page opens where it can be read without scrolling: under

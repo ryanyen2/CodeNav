@@ -238,8 +238,9 @@ def comment_lower(old: dict, new: dict, ctx: LowerContext) -> str | None:
     does through the tree, not by editing prose behind the person's back.
     ``status``, ``scope`` and ``anchor_text`` are the thread's (its first
     message's, ``realize._kind_lines``), so a reply cannot ask for more than
-    the margin shows."""
-    if new.get("status") == "resolved":
+    the margin shows. A ``note`` is the loop's aside on a detail the prose
+    leaves to the code: it asks for nothing."""
+    if new.get("status") == "resolved" or new.get("scope") == "note":
         return None
     if not (new.get("body") or "").strip():
         return None
@@ -252,7 +253,7 @@ def comment_lower(old: dict, new: dict, ctx: LowerContext) -> str | None:
 COMMENT = Kind(
     name="comment", layout=Layout(("body",), flow=False, export=False),   # hangs off words, not between them
     schema={"thread": {"type": "string", "required": True}, "anchor": {"type": "string", "required": True},
-            "anchor_text": {"type": "string"}, "scope": {"type": "string", "enum": ["code", "both"]},
+            "anchor_text": {"type": "string"}, "scope": {"type": "string", "enum": ["code", "both", "note"]},
             "status": {"type": "string", "enum": ["open", "resolved"]}},
     lower=comment_lower,
 )

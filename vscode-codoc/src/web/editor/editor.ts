@@ -15,6 +15,7 @@
  *   decorations.ts draws ink, ground, plan words, phase markers and list numbers
  *   drag.ts, find.ts, menus.ts   the drag handle, find and replace, the `/`
  *                  and `@` menus and the link field
+ *   sources.ts     the code each block cites: its chip, list and preview
  *
  * `mountEditor` builds the document and a shadow per block from the first
  * projection, wires those parts to one ProseMirror view, and returns the
@@ -50,6 +51,8 @@ import { clipboardPieces, pasteBlocks } from './paste';
 import { cardView, type CardFields } from './card';
 import { tableEditing, tableView } from './table';
 import { cardFence, codocSchema } from './schema';
+import { SourceCard, sourcesPlugins } from './sources';
+import type { Peek } from '../../wire';
 
 export interface EditorHost {
     /** Send submissions to the daemon's inbox. */
@@ -60,6 +63,8 @@ export interface EditorHost {
     onPlan?(pid: string | null): void;
     /** Open the code a citation names. */
     openCite?(symbol: string): void;
+    /** A few lines of the code a citation names, for its preview; null when the host cannot read code. */
+    peek?(symbol: string): Promise<Peek | null>;
     /** A gesture was not performed (`bid` is empty and `conflict` says why), or
      *  the daemon refused an op and its block was reloaded. */
     onConflict?(bid: string, conflict: string): void;
@@ -165,6 +170,7 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
             findPlugin(),
             tableEditing(),
             dragPlugin(env),
+            ...sourcesPlugins(() => shown.projection),
         ],
     });
 
@@ -235,11 +241,14 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
         },
         // ⌘-click (Ctrl-click) on a citation opens the code, as go-to-definition
         // does; a plain click puts the caret in the words like anywhere else.
-        handleClickOn(_v, _pos, node, _np, event) {
+        // The symbol is read off the words' own element: the node handed in here
+        // is the block, which holds no marks, and a ⌘-click nobody takes selects
+        // the whole block.
+        handleClickOn(_v, _pos, _node, _np, event) {
             const cite = (event.target as HTMLElement | null)?.closest?.('[data-cite]') as HTMLElement | null;
-            if (cite && host.openCite && (event.metaKey || event.ctrlKey)) {
-                const m = node.marks.find(x => x.type.name === 'cite') ?? null;
-                if (m) { host.openCite(m.attrs.symbol); return true; }
+            if (cite?.dataset.symbol && host.openCite && (event.metaKey || event.ctrlKey)) {
+                host.openCite(cite.dataset.symbol);
+                return true;
             }
             return false;
         },
@@ -248,6 +257,7 @@ export function mountEditor(container: HTMLElement, proj: Projection, host: Edit
     menus = new Menus(view, env, () => shown.projection, container);
     link = new LinkInput(view, container);
     const finder = new FindWidget(view, container);
+    new SourceCard(view, container, { projection: () => shown.projection, open: host.openCite, peek: host.peek });
     const adopt = adopter(view, shadows, outbox, paints, shown);
     const repaint = () => { paints.mark(); view.dispatch(view.state.tr.setMeta(REPAINT, true)); };
 

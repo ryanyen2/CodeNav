@@ -14,6 +14,20 @@
 import type { Ack, Projection, Submission } from './web/calc/projection';
 import type { HistoryWindow } from './web/calc/window';
 
+/** The file a citation's symbol is in, for its preview: `lines` start at line
+ *  `first` (1-based; the whole file unless it is very long), and lines `from`
+ *  to `to` are the symbol's own. */
+export interface Peek {
+    symbol: string;
+    file: string;
+    first: number;
+    lines: string[];
+    from: number;
+    to: number;
+    /** Lines of the symbol past the last one shown. */
+    more: number;
+}
+
 export type HostToPage =
     /** `projection.json`. */
     | { kind: 'projection'; proj: Projection }
@@ -32,7 +46,9 @@ export type HostToPage =
     /** A VS Code keybinding the page cannot take itself (VS Code acts on every
      *  key pressed in a webview): show or hide the outline; go to a feature. */
     | { kind: 'outline' }
-    | { kind: 'go-to' };
+    | { kind: 'go-to' }
+    /** The answer to a `peek`: null when the code could not be read or the symbol is not in it. */
+    | { kind: 'peek'; symbol: string; peek: Peek | null };
 
 export type PageToHost =
     /** The page has loaded and wants the projection and the status. */
@@ -44,5 +60,7 @@ export type PageToHost =
     | { kind: 'realize' }
     /** Open the code a citation names. */
     | { kind: 'open-cite'; symbol: string }
+    /** Send back a few lines of the code a citation names. */
+    | { kind: 'peek'; symbol: string }
     /** Set the language the tree is written in. */
     | { kind: 'set-language'; tag: string };

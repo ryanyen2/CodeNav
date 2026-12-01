@@ -79,6 +79,27 @@ def test_llm_amend_is_block_keyed_and_small_repairs_land_on_trunk(tmp_path):
     assert phase(ws.store, "h1") == "synced"
 
 
+def test_a_note_lands_in_the_margin_on_the_trunk_and_the_next_pass_sees_it(tmp_path):
+    ws = Workspace(tmp_path / ".codoc")
+    seed_loop(ws)
+    note = {"kind": "note", "feature_id": "f1", "id": "f1.1", "text": "Backs off 200 ms between tries.",
+            "rationale": "notes the back-off"}
+    seen: list = []
+
+    def propose(changes, subtree, titles, **kw):
+        seen.append(next(e for e in subtree if e["id"] == "f1").get("notes"))
+        return [note]
+
+    before = description(ws.store, "h1")
+    r = reflect(ws, ChangeSet(modified=[chunk("c.py::send", "f3", "t1")]), Graph(), propose=propose)
+    assert not r.plans and not r.refused
+    assert description(ws.store, "h1") == before                  # the prose is untouched
+    assert [b.content["scope"] for b in ws.store.body("h1") if b.kind == "comment"] == ["note"]
+    r = reflect(ws, ChangeSet(modified=[chunk("c.py::send", "f4", "t1")]), Graph(), propose=propose)
+    assert seen == [None, [{"id": "f1.1", "text": "Backs off 200 ms between tries."}]]   # by alias, as shown
+    assert [c for c in r.refused if "already noted" in c[1]]
+
+
 def test_large_rewrite_and_held_feature_become_plans(tmp_path):
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)

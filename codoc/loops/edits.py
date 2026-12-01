@@ -8,6 +8,7 @@ A tree edit is what a model pass or a coding agent says about the tree, as JSON:
     amend        {feature_id, title?, blocks: [{id, text} | {id, delete: true} | {text}]}
     move_node    {feature_id, parent_id?}
     delete_node  {feature_id}
+    note         {feature_id, id, text}    a margin note on block ``id``
 
 - ``bindings`` is a list of symbols, each ``file::symbol_path``.
 - ``description`` and each ``text`` are Markdown (``calculus.block_md``).
@@ -27,12 +28,15 @@ from dataclasses import dataclass, field
 from codoc.calculus import block_md
 from codoc.calculus import ops as K
 from codoc.calculus.block_md import BlockSpec
+from codoc.calculus.derive import field_text
 from codoc.calculus.doc import HEADING, ITEMS, PROSE, SOURCE
-from codoc.calculus.ids import START
+from codoc.calculus.ids import START, new_block_id
 from codoc.calculus.ingest import block_bodies, concat_bodies
 from codoc.calculus.store import Store
+from codoc.calculus.text import COMMENT
+from codoc.loops.context import notes
 
-KINDS = ("attach", "detach", "add_node", "amend", "move_node", "delete_node")
+KINDS = ("attach", "detach", "add_node", "amend", "move_node", "delete_node", "note")
 # The plan an edit opens when it lands as a proposal; any other edit is an `edit` plan.
 PLAN_KIND = {"add_node": "add", "move_node": "move", "delete_node": "delete"}
 
@@ -89,6 +93,8 @@ def validate(raw) -> str | None:
         return f"{kind}.bindings must be a list"
     if kind in ("attach", "detach") and not raw.get("bindings"):
         return f"{kind}.bindings is empty"
+    if kind == "note" and not (isinstance(raw.get("id"), str) and (raw.get("text") or "").strip()):
+        return "note needs the block's id and a text"
     blocks = raw.get("blocks")
     if blocks is not None:
         if kind != "amend" or not isinstance(blocks, list) or not all(isinstance(e, dict) for e in blocks):
@@ -257,6 +263,27 @@ class Compiler:
         if fid is None or fid not in self.store.blocks:
             return Change("delete_node", refused=f"unknown feature {raw['feature_id']!r}")
         return Change("delete_node", fid, strikes=[b.id for b in self.store.body(fid)], structural=True)
+
+    def _note(self, raw: dict) -> Change:
+        """A margin note on one block of the feature (its heading included): a
+        comment thread with ``scope: note``, which no hand-off reads as a
+        request. It names its block by id and holds no mark, so it changes no
+        word of the prose. The same words already noted there are refused."""
+        fid = self._feature(raw["feature_id"])
+        if fid is None or fid not in self.store.blocks:
+            return Change("note", refused=f"unknown feature {raw['feature_id']!r}")
+        on = {b.id: b for b in self.store.body(fid) if b.layout.flow}.get(raw["id"])
+        if on is None:
+            return Change("note", fid, refused=f"{raw['id']}: not a block of this feature")
+        body = one_line(raw["text"])
+        if any(n["id"] == on.id and n["text"] == body for n in notes(self.store, fid)):
+            return Change("note", fid, refused=f"{raw['id']}: already noted")
+        words = one_line(field_text(on, on.layout.text[0], "live", self.store)) if on.layout.text else ""
+        bid = new_block_id()
+        spec = BlockSpec(COMMENT, id=bid, content={"thread": bid, "anchor": on.id, "anchor_text": words[:120],
+                                                   "scope": "note", "status": "open", "body": body})
+        bodies, _ = block_bodies([spec], after=on.id, keep_ids=True)
+        return Change("note", fid, bodies=bodies)
 
     # ── helpers ────────────────────────────────────────────────────────────
     def _feature(self, ref: str | None) -> str | None:

@@ -27,7 +27,9 @@ export interface Thread {
     id: string;
     anchor: string;          // the block the mark sits in
     anchorText: string;
-    scope: 'code' | 'both';
+    /** What the thread asks for: the code, or the code and the prose. A `note` is
+     *  the loop's aside on a detail the prose leaves to the code, and asks for nothing. */
+    scope: 'code' | 'both' | 'note';
     status: 'open' | 'resolved';
     first: string;           // the message that speaks for the thread (`derive.first_message`)
     messages: Message[];
@@ -85,7 +87,7 @@ export function threadsOf(proj: Projection): Thread[] {
         const head = blocks.find(b => b.id === id) ?? blocks[0];
         const f = head.fields as Record<string, unknown>;
         return { id, anchor: live.get(id) ?? String(f.anchor ?? ''), anchorText: String(f.anchor_text ?? ''),
-                 scope: f.scope === 'both' ? 'both' : 'code', status: f.status === 'resolved' ? 'resolved' : 'open',
+                 scope: f.scope === 'both' || f.scope === 'note' ? f.scope : 'code', status: f.status === 'resolved' ? 'resolved' : 'open',
                  first: head.id, messages: blocks.map(message) };
     });
 }
@@ -238,7 +240,7 @@ export class Margin {
     private card(t: Thread | null, draft: Margin['draft']): HTMLElement {
         const anchor = t?.anchor ?? draft!.anchor;
         const card = document.createElement('div');
-        card.className = `codoc-card${t ? '' : ' is-draft'}`;
+        card.className = `codoc-card${t ? '' : ' is-draft'}${t?.scope === 'note' ? ' is-note' : ''}`;
         card.dataset.anchor = anchor;
         if (t) card.dataset.thread = t.id;
         const me = this.host.me?.() ?? { actor: '', decides: true };
@@ -268,11 +270,11 @@ export class Margin {
         card.append(ta);
         const actions = document.createElement('div');
         actions.className = 'codoc-card-actions';
-        const post = (scope: 'code' | 'both') => {
+        const post = (scope: Thread['scope']) => {
             const body = ta.value.trim();
             if (!body) return;
             if (t) this.host.submit(replyOps(t, this.host.newBid(), body));
-            else { const d = draft!; this.host.submit(newThreadOps(this.host.newBid(), d.anchor, d.anchorText, body, scope, d.start, d.end)); this.draft = null; }
+            else { const d = draft!; this.host.submit(newThreadOps(this.host.newBid(), d.anchor, d.anchorText, body, scope === 'both' ? 'both' : 'code', d.start, d.end)); this.draft = null; }
             ta.value = '';
             this.render();
         };
@@ -286,7 +288,7 @@ export class Margin {
             if (me.decides || t.messages.find(m => m.bid === t.first)?.actor === me.actor) {
                 btn(actions, 'Resolve', () => { this.host.submit(resolveOps(t)); });
             }
-            if (me.decides) btn(actions, 'Hand off', () => this.host.build(t), 'codoc-btn-human', 'Ask the agent to act on this thread');
+            if (me.decides && t.scope !== 'note') btn(actions, 'Hand off', () => this.host.build(t), 'codoc-btn-human', 'Ask the agent to act on this thread');
             card.append(actions);
         } else {
             // What the agent may change for this request: the code, or the code and the description.

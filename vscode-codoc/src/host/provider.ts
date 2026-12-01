@@ -17,10 +17,10 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 
-import type { HostToPage, PageToHost } from '../wire';
+import type { HostToPage, PageToHost, Peek } from '../wire';
 import type { Ack, Projection, Submission } from '../web/calc/projection';
 import type { HistoryWindow } from '../web/calc/window';
-import { symbolOffset } from './symbol';
+import { symbolRange } from './symbol';
 
 /** This client's name in the daemon's inbox: `inbox/ide.jsonl`, `inbox/ide.ack.jsonl`. */
 const CLIENT = 'ide';
@@ -100,7 +100,10 @@ export class CodocEditorProvider implements vscode.CustomTextEditorProvider {
                     if (msg.subs?.length) await appendSubmissions(codocDir, msg.subs);
                     return;
                 case 'open-cite':
-                    if (msg.symbol) await openSymbol(root, msg.symbol);
+                    if (msg.symbol) await openSymbol(root, msg.symbol, panel.viewColumn);
+                    return;
+                case 'peek':
+                    if (msg.symbol) post({ kind: 'peek', symbol: msg.symbol, peek: await peekSymbol(root, msg.symbol) });
                     return;
                 case 'history': {
                     const history = await readJson<HistoryWindow>(path.join(codocDir, 'history.json'));
@@ -179,16 +182,53 @@ async function appendSubmissions(codocDir: string, subs: Submission[]): Promise<
     await fsp.appendFile(path.join(dir, `${CLIENT}.jsonl`), body, 'utf8');
 }
 
-/** Open the file `symbol` (`file::symbol_path`) names and put the caret on the
- *  symbol (`symbolOffset`). A symbol with no `::` names a whole file. */
-async function openSymbol(root: string, symbol: string): Promise<void> {
+/** The file `symbol` (`file::symbol_path`) names, under `root` and nowhere else.
+ *  A symbol with no `::` names a whole file. */
+function fileOf(root: string, symbol: string): string | null {
     const at = symbol.indexOf('::');
-    const uri = vscode.Uri.file(path.join(root, at < 0 ? symbol : symbol.slice(0, at)));
-    const doc = await vscode.workspace.openTextDocument(uri);
-    const editor = await vscode.window.showTextDocument(doc, { preview: true });
-    const offset = symbolOffset(doc.getText(), symbol);
-    if (offset < 0) return;
-    const pos = doc.positionAt(offset);
-    editor.selection = new vscode.Selection(pos, pos);
-    editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+    const file = path.resolve(root, at < 0 ? symbol : symbol.slice(0, at));
+    return file.startsWith(path.resolve(root) + path.sep) ? file : null;
+}
+
+/** The editor group code opens in, once one has: every later citation opens
+ *  there as a tab, rather than in a new group beside whichever is active. */
+let codeColumn: vscode.ViewColumn | undefined;
+
+/** Where code opens: the group it opened in last, when that is still there and
+ *  is not the tree's; else any other open group; else a new one beside the tree. */
+function codeGroup(tree: vscode.ViewColumn | undefined): vscode.ViewColumn {
+    const open = vscode.window.tabGroups.all.map(g => g.viewColumn).filter(c => c !== tree);
+    if (codeColumn !== undefined && open.includes(codeColumn)) return codeColumn;
+    return open[0] ?? vscode.ViewColumn.Beside;
+}
+
+/** Open the code `symbol` names as a tab in the code group, with its lines
+ *  selected (`symbolRange`), or at the top of the file when they are not found. */
+async function openSymbol(root: string, symbol: string, tree: vscode.ViewColumn | undefined): Promise<void> {
+    const file = fileOf(root, symbol);
+    if (!file) return;
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+    const editor = await vscode.window.showTextDocument(doc, { preview: false, viewColumn: codeGroup(tree) });
+    codeColumn = editor.viewColumn;
+    const r = symbolRange(doc.getText(), symbol);
+    if (!r) return;
+    const range = new vscode.Range(r.from, 0, r.to, doc.lineAt(r.to).text.length);
+    editor.selection = new vscode.Selection(range.start, range.end);
+    editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+}
+
+const PEEK_MAX = 3000;      // lines of a file the preview holds; a longer file is cut around the symbol
+
+/** The file `symbol` is in, for the preview to show whole, and the lines that are the symbol's own. */
+async function peekSymbol(root: string, symbol: string): Promise<Peek | null> {
+    const file = fileOf(root, symbol);
+    if (!file) return null;
+    let text: string;
+    try { text = await fsp.readFile(file, 'utf8'); } catch { return null; }
+    const r = symbolRange(text, symbol);
+    if (!r) return null;
+    const lines = text.split('\n');
+    const first = lines.length <= PEEK_MAX ? 0 : Math.max(0, Math.min(r.from - PEEK_MAX / 2, lines.length - PEEK_MAX));
+    return { symbol, file: path.relative(root, file), first: first + 1, lines: lines.slice(first, first + PEEK_MAX),
+             from: r.from + 1, to: r.to + 1, more: 0 };
 }

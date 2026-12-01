@@ -379,3 +379,16 @@ def test_the_page_keeps_a_mark_a_plan_proposes_to_remove(tmp_path):
     assert [(c.stage, c.text) for c in plan_claims(ws.store, "h1") if c.stage == "unmarked"] == [("unmarked", "bold:once")]
     ws.submit([{"kind": K.PLAN_ACCEPT, "target": {"pid": pid}, "payload": {}}], actor="human:local")
     assert block_entry(ws.store, ws.store.blocks["p1"])["fields"]["text"]["spans"] == []
+
+
+def test_a_proposed_cite_names_its_symbol_in_its_claim(tmp_path):
+    """So the editor's source chip lists a proposal's code before the verdict,
+    while the document's own marks stay as they were."""
+    from codoc.calculus.derive import feature_claims
+    ws = Workspace(tmp_path / ".codoc"); seed(ws)
+    r = refs(ws, "p1")
+    a = ws.open_plan(actor="loop", kind="edit", target="p1")
+    mark(ws, "p1", CITE, r[0], r[6], actor="loop", plan=a, attrs={"symbol": "c.py::send"})
+    mark(ws, "p1", BOLD, r[8], r[11], actor="loop", plan=a)
+    got = [(c["stage"], c["text"], c.get("symbol")) for c in feature_claims(ws.store, "h1") if c["stage"] == "marked"]
+    assert got == [("marked", "cite:Retries", "c.py::send"), ("marked", "bold:once", None)]

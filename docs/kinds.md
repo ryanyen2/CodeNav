@@ -73,7 +73,7 @@ shows ink and ground as a paragraph does. Any other field is replaced whole by
 | `pdf` | `caption` | Extracts text from a file under `.codoc/media/` when `pypdf` is installed. | | The excerpt, or the file path. |
 | `image` | `alt`, `caption` | | | The alt text, caption and file. |
 | `screenshot` | `caption` | | | The file and caption. |
-| `comment` | `body` | | While the thread is open (its first message says so) and the body is not empty: the anchor text and the body; with `scope: both`, also a request to amend the description through `codoc_reflect`. | |
+| `comment` | `body` | | While the thread is open (its first message says so), its scope is not `note` and the body is not empty: the anchor text and the body; with `scope: both`, also a request to amend the description through `codoc_reflect`. | |
 
 `table` and `code` are part of the feature's description, so the agent reads them there.
 The `url` and `pdf` extractors are in the optional `media` extra.
@@ -139,7 +139,7 @@ names only prose and source blocks.
 
 A thread is one `comment` block per message, all with the same `thread` (the first
 message's block id), each with `anchor` (the block the thread is on), `anchor_text`,
-`scope` (`code` or `both`) and `status` (`open` or `resolved`). The words it discusses
+`scope` (`code`, `both` or `note`) and `status` (`open` or `resolved`). The words it discusses
 carry a `comment` mark whose `block` attr names the first message. The mark is removed
 whole and does not grow (I2). A comment is not exported to `tree.codoc` and is left out of
 `ink`, `ground`, `phase` and drift. A client's `block.add` of a comment takes the comment
@@ -158,6 +158,13 @@ same cases. The directive (`realize._kind_lines`), the margin, and the policy on
 resolve a thread ([concurrency.md](concurrency.md#7-roles-and-authority)) read it, so a
 reply that says `open` on a resolved thread, or `both` on a `code` one, neither shows in
 the margin nor reaches the agent.
+
+A `note` is the reflect pass's or an agent's aside on a detail the description leaves to
+the code (`edits.Compiler._note`). It asks for nothing: `comment_lower` gives it no line,
+the margin draws it quieter than a request and offers no hand-off, and the ruler gives it
+no tick. It names its block by `anchor` and carries no mark, so it changes no word of the
+prose. `context.notes` shows a feature's open notes to the next pass, which refuses the
+same words on the same block again.
 
 Each message is voiced by its own author's role (`realize._kind_lines`, from the role
 table). An owner's, a maintainer's or a machine's is `Comment on "…": …`, the person's

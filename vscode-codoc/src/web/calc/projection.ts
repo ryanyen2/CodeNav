@@ -70,6 +70,7 @@ export interface Claim {
     actor: string;
     text: string;
     plan?: string;      // the plan, on the plan channel
+    symbol?: string;    // what a proposed cite (`marked`, `cite:…`) names
 }
 
 export interface PlanInfo {

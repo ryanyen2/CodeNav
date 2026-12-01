@@ -238,7 +238,7 @@ def reflect(codoc_dir: str, *, ops: list[dict], rationale: str = "", caused_by: 
     if err:
         return _err(err)
     minted = {c.target for c in changes if c.kind == "add_node"}
-    trunk = [c for c in changes if c.kind in ("attach", "detach") and c.target not in minted]
+    trunk = [c for c in changes if c.kind in ("attach", "detach", "note") and c.target not in minted]
     amends = [c for c in changes if c.kind == "amend" and c.target not in minted]
     planned = [c for c in changes if c not in trunk and c not in amends]
     out: dict = {"ok": True, "applied": [], "amended": [], "planned": None}

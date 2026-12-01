@@ -24,13 +24,15 @@ import { START } from '../calc/projection';
 import { dropBlock, dropTarget, type Env } from './commands';
 
 const MIME = 'application/x-codoc-bid';
-const HANDLE_LEFT = -34, HANDLE_WIDTH = 12, HANDLE_TOP = 0, HANDLE_HEIGHT = 22;   // must match app.css
 
-/** Whether this pointer is over the block's handle strip rather than its text. */
+/**
+ * Whether this press is on the block's handle rather than its text. The handle
+ * is the only part of a block drawn left of the block's box, and the browser
+ * delivers a press there to the block only when it lands on the handle, so a
+ * press left of the box is on it. app.css alone decides where the handle is.
+ */
 function onHandle(el: HTMLElement, ev: MouseEvent): boolean {
-    const r = el.getBoundingClientRect();
-    const x = ev.clientX - r.left, y = ev.clientY - r.top;
-    return x >= HANDLE_LEFT && x <= HANDLE_LEFT + HANDLE_WIDTH && y >= HANDLE_TOP && y <= HANDLE_TOP + HANDLE_HEIGHT;
+    return ev.clientX < el.getBoundingClientRect().left;
 }
 
 export function dragPlugin(env: Pick<Env, 'refuse'>): Plugin {

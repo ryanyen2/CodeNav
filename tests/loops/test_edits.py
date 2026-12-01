@@ -264,3 +264,28 @@ def test_validate_names_the_fault():
     assert validate({"kind": "attach", "feature_id": "b-1", "bindings": []}) == "attach.bindings is empty"
     assert validate({"kind": "amend", "feature_id": "b-1", "blocks": [{}]}) == "amend.blocks[] entry has neither id nor text"
     assert validate({"kind": "amend", "feature_id": "b-1", "blocks": [{"id": "b-2", "delete": True}]}) is None
+
+
+def test_a_note_hangs_in_the_margin_asks_for_nothing_and_is_not_repeated():
+    """Detail the prose leaves to the code goes in a note on its block: a
+    comment thread of scope `note`, which changes no word of the description,
+    is shown to the next pass, and puts no line in a hand-off."""
+    from codoc.kinds.builtins import comment_lower
+    from codoc.loops.context import feature_entry, notes
+    s, m, fid, (para, b1, *_rest) = _seeded()
+    before = description(s, fid)
+    change = Compiler(s).compile({"kind": "note", "feature_id": fid, "id": b1,
+                                  "text": "The rename is atomic only on the same filesystem."})
+    land(s, m, change)
+    assert description(s, fid) == before
+    note = next(b for b in s.body(fid) if b.kind == "comment")
+    assert note.content["scope"] == "note" and note.content["anchor"] == b1 and note.content["thread"] == note.id
+    assert note.content["anchor_text"] == "Writes in place."
+    assert notes(s, fid) == [{"id": b1, "text": "The rename is atomic only on the same filesystem."}]
+    assert feature_entry(s, fid)["notes"] == notes(s, fid)
+    assert comment_lower({}, {**note.content, "body": "x"}, None) is None
+    again = Compiler(s).compile({"kind": "note", "feature_id": fid, "id": b1,
+                                 "text": "The rename is atomic only on the same filesystem."})
+    assert again.refused and "already noted" in again.refused
+    assert Compiler(s).compile({"kind": "note", "feature_id": fid, "id": "f9.9", "text": "x"}).refused
+    assert validate({"kind": "note", "feature_id": fid, "id": b1}) == "note needs the block's id and a text"

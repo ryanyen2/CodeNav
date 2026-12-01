@@ -43,7 +43,7 @@ modules it passes.
 
 ## Fields
 
-- A theme: `add_node` with a temporary id (`"id": "t1"`), a `title`, a `description`, and `features`: the ids from the list above (`f3`) of the features it holds, in reading order. The description is one sentence that names, in backticks, the one or two symbols a caller enters through and what they return or change. Add a numbered list of stages only when a call path above visits its features in that order; a list of the child titles is not stages.
+- A theme: `add_node` with a temporary id (`"id": "t1"`), a `title`, a `description`, and `features`: the ids from the list above (`f3`) of the features it holds, in reading order. The description is one or two sentences saying how its features fit together, as a design a newcomer follows. It never repeats a fact a feature under it already states. Cite the code a caller enters through, reusing a citation from a feature's opening paragraph above, copied exactly; never cite a symbol you were not shown. Add a numbered list of stages only when a call path above visits its features in that order; a list of the child titles is not stages.
 - A feature that stays at the top level: `move_node` with its id as `feature_id` and no `parent_id`.
 
 ## Order
@@ -63,7 +63,7 @@ break is `\n`, and it contains no double-quote character.
 
 <solution>
 {"ops": [
-  {"id": "t1", "kind": "add_node", "title": "Sending a request", "description": "Turns a call like `get(url)` into bytes on a connection and a response object back.\n\n1. The public functions open a session.\n2. The session prepares the request and applies cookies, auth and redirects.\n3. The adapter sends it over a pooled connection.", "features": ["f1", "f4", "f3"]},
+  {"id": "t1", "kind": "add_node", "title": "Sending a request", "description": "A call like [`get(url)`](codoc:api.py::get) becomes bytes on a connection and a response object back.\n\n1. [The public functions open a session](codoc:api.py::request).\n2. [The session prepares the request](codoc:sessions.py::Session.prepare_request) and applies cookies, auth and redirects.\n3. [The adapter sends it over a pooled connection](codoc:adapters.py::HTTPAdapter.send).", "features": ["f1", "f4", "f3"]},
   {"kind": "move_node", "feature_id": "f2"},
   {"kind": "move_node", "feature_id": "f7"}
 ]}

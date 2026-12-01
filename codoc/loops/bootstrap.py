@@ -17,6 +17,8 @@ to its first top-level node.
 """
 from __future__ import annotations
 
+import json
+
 import os
 from collections import Counter
 from dataclasses import dataclass, field
@@ -31,6 +33,7 @@ from codoc.llm.passes import propose_brief, propose_file_features_raw, propose_o
 from codoc.llm.provider import cost_since, spent
 from codoc.loops.context import aliases, owner_of
 from codoc.loops.edits import Compiler, symbol, title_from_file
+from codoc.loops.lint import checked, comments
 from codoc.workspace import Workspace
 
 SOURCE_CAP = 1200
@@ -83,6 +86,7 @@ def bootstrap(ws: Workspace, rows: list, graph: Graph, *, repo_name: str = "code
     titles: list[str] = [title(ws.store, h.id) for h in ws.store.headings()]
     step = max(1, len(files) // 40)
     failures: list[tuple[str, Exception | None]] = []
+    rechecked: list[str] = []          # one entry per call made again for the style faults of an answer
 
     def prepare(file):
         frows = sorted(by_file[file], key=lambda r: r.symbol)
@@ -96,8 +100,13 @@ def bootstrap(ws: Workspace, rows: list, graph: Graph, *, repo_name: str = "code
         last = None
         for _ in (1, 2):
             try:
-                return propose_file(file, chunks, edges, snapshot, repo_name=repo_name, config=config,
-                                    why=why, brief=brief, doc_language=doc_language)
+                # A reason must come from what states one: the code's comments and docstrings, the brief, the commits.
+                evidence = "\n".join([*(comments(c["source"]) for c in chunks), json.dumps(brief, ensure_ascii=False),
+                                       json.dumps(why, ensure_ascii=False)])
+                ops, again = checked(propose_file, file, chunks, edges, snapshot, repo_name=repo_name, config=config,
+                                     why=why, brief=brief, doc_language=doc_language, evidence=evidence)
+                rechecked.extend([file] * again)
+                return ops
             except Exception as exc:  # noqa: BLE001 (per-file tolerance)
                 last = exc
         failures.append((file, last))
@@ -123,6 +132,7 @@ def bootstrap(ws: Workspace, rows: list, graph: Graph, *, repo_name: str = "code
             res.calls += 1
             ops = _ensure_file_coverage(ops, item[1], file)
             titles.extend(_land_file(ws, res, ops, item[1], batch))
+    res.calls += len(rechecked)
     if failures and len(failures) == len(files):
         raise RuntimeError(f"every bootstrap call failed ({len(files)}/{len(files)}); last error: {failures[-1][1]}")
     if failures:
@@ -139,9 +149,11 @@ def bootstrap(ws: Workspace, rows: list, graph: Graph, *, repo_name: str = "code
                   "description": description(ws.store, h.id).split("\n\n", 1)[0]} for h in top]
         exported = {b.symbol for b in ws.store.bindings.values() if b.file.endswith("__init__.py")}
         try:
-            ops = propose_org(feats, _feature_coupling(ws.store, graph, alias), repo_name=repo_name, config=config,
-                              brief=brief, flows=flow_lines(graph, exported), doc_language=doc_language)
-            res.calls += 1
+            # A theme's reason must come from the brief or from what the features under it say.
+            ops, again = checked(propose_org, feats, _feature_coupling(ws.store, graph, alias), repo_name=repo_name,
+                                 config=config, brief=brief, flows=flow_lines(graph, exported), doc_language=doc_language,
+                                 evidence=json.dumps([brief, feats], ensure_ascii=False))
+            res.calls += 1 + again
             placed = _land_org(ws, res, ops, batch, {a: fid for fid, a in alias.items()})
             res.unplaced = [title(ws.store, h.id) for h in top if h.id not in placed]
             if res.unplaced:

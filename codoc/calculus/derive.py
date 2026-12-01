@@ -367,6 +367,7 @@ class Claim:
     actor: str
     text: str = ""
     plan: str = ""      # the plan, on the plan channel
+    symbol: str = ""    # what a proposed cite names, so the editor can list it before the verdict
 
 
 def prose_blocks(store: Store, fid: str) -> list[Block]:
@@ -479,7 +480,8 @@ def mark_claims(store: Store, fid: str) -> list[Claim]:
                 if span:
                     out.append(Claim(b.id, f, span[0], span[1], "plan",
                                      "marked" if m.attrs.get("on") else "unmarked", plan.actor,
-                                     f"{m.attrs.get('mark', '')}:{lt[span[0]:span[1]]}", plan.id))
+                                     f"{m.attrs.get('mark', '')}:{lt[span[0]:span[1]]}", plan.id,
+                                     str(m.attrs.get("a:symbol", "")) if m.attrs.get("mark") == CITE else ""))
     return out
 
 
@@ -813,7 +815,8 @@ def feature_claims(store: Store, fid: str) -> list[dict]:
     removed (ink and removals, each with its actor), the open plans' words,
     cuts and mark toggles, and the code's ground. A removal is zero-width at
     its place and carries the words; a removed block's has path ``""``."""
-    return [c.__dict__ for c in ink(store, fid) + removals(store, fid) + plan_claims(store, fid) + ground(store, fid)]
+    return [{k: v for k, v in c.__dict__.items() if v or k != "symbol"}
+            for c in ink(store, fid) + removals(store, fid) + plan_claims(store, fid) + ground(store, fid)]
 
 
 def projection(store: Store, realizing: set[str] = frozenset(), phases: dict[str, str] | None = None,

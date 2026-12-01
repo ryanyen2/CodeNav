@@ -71,6 +71,7 @@ How each tree edit lands:
 |---|---|
 | `attach`, `detach` | Trunk. Under the node's plan when the node is new in the same answer. |
 | `add_node`, `move_node`, `delete_node` | A plan. `delete_node` is a `delete` plan. |
+| `note` | Trunk: a comment thread of `scope: note` beside the block it names, for a detail too fine for the description. It changes no prose and asks for nothing. The same words on the same block are refused. |
 | `amend` | Through `ingest` and the machine gate: the trunk when every block is a small rewording and the feature is not held, otherwise one plan for the whole amend. The model reads each feature in the `loop` mode: with the loop's own open plans taken, and every open plan that answers a hand-off (one of its ops cites it, and it is not a `codoc_propose` build plan, which comes before the code), such as the plan an agent's `codoc_reflect` opened while it built. So it proposes only what those plans leave out, and nothing when they say it all: one change gets one proposal. When the loop has an open plan on the feature, the amend's plan is that one, and a block holding its words is rewritten under it; the loop never writes into another actor's plan (`plan_ingest` refuses a block holding its words). A new block follows the block the entry before it names, else ends the description. |
 
 When the pass runs because an agent session closed, every op it writes on a queued
@@ -161,7 +162,7 @@ One gesture is one batch, and a batch is the undo unit. Typing is flushed as one
 | Drag a block's handle | editor | `block.move` | A heading moves with its range, only to a feature boundary: on the upper half of a heading's line it becomes that heading's previous sibling; anywhere else in a feature it goes right after the feature's body ([editor.md](editor.md)). A move past level 6 is refused. |
 | Paste several paragraphs | editor | `text.insert` into the caret's block, then `block.add` and `text.insert` per further paragraph | The person is the author of all of it. |
 | Paste inside one block | editor | `text.delete`, `text.insert`, `text.mark` per mark in the pasted text | |
-| `@` and a symbol | editor | `text.delete` of `@query`, `text.insert` of the label, `text.mark(cite)` | An inline citation; clicking it opens the code. |
+| `@` and a symbol | editor | `text.delete` of `@query`, `text.insert` of the label, `text.mark(cite)`, `text.mark(code)` | The symbol's name as code, cited: the block's source chip lists it, and ⌘-click opens it. |
 | Find and Replace | editor | `text.delete`, `text.insert` | |
 | Comment on selected words | editor | `block.add(comment)`, `text.insert` of the body, `text.mark(comment)` | A card in the margin. |
 | Reply, Resolve | editor | `block.add(comment)` with the same `thread`; `block.set(status)` on each message | |

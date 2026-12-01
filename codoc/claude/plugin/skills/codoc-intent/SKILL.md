@@ -41,6 +41,7 @@ targets and anything in backticks stay exactly as they are in the code.
 | `amend` | `feature_id`, `title` (optional), `blocks` | change a title or a description |
 | `move_node` | `feature_id`, `parent_id` | put a feature under another parent |
 | `delete_node` | `feature_id` | propose deleting a feature |
+| `note` | `feature_id`, `id` (a block of that feature, its heading included), `text` | a margin note on that block: a detail too fine for the description, such as an edge case or a default only someone editing that function needs. It asks for no code and changes no word of the description. `codoc_context` lists a feature's open notes as `notes`. |
 
 - `bindings` is a list of `"file.py::symbol"` strings, each naming code the files define now, new code included. A symbol the files do not define is refused.
 - `description` is Markdown.
@@ -60,7 +61,7 @@ A block you do not list is unchanged. A list item's indentation is its level, as
 One call with everything your change implies.
 
 1. `attach` the symbols you wrote or changed, to the feature they belong to. A symbol the feature already owns is refreshed when you changed it, which reports the hand-off you cite. `add_node` only when no feature covers what you built.
-2. `amend` a block only when it says something the code does not do, or when you added a capability the description does not mention. Change that block. Leave the others as they are.
+2. `amend` a block only when it says something the code does not do, or when you added a capability the description does not mention. Rewrite the block about that part so it says what is true now, rather than adding a block; add one only when no block is about that part. Keep its citations and cite the code you attached. Leave the other blocks as they are.
 3. `rationale` is one plain line saying what the edits change in the tree. It is the note on any plan they open. Describe the code as it is, not what changed: no "now", "no longer" or "updated to", in the rationale or in amended text.
 4. When the work came from a hand-off in `.codoc/realize.md`, pass its `d:…` id as `caused_by`. That reports the hand-off and you are done with it. It settles when your turn ends; there is nothing to wait for.
 

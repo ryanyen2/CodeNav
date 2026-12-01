@@ -47,10 +47,10 @@ function dragEvent(type: string, target: Element, dt: FakeDataTransfer, clientY 
  *  which is where the `::before` sits), dragstart on the block, dragover and
  *  drop on the target, dragend on the source. jsdom lays nothing out, so every
  *  block's box is empty at 0: a drop at y 10 is on its lower half, at 0 on its upper. */
-function dragBlock(m: Mounted, from: string, to: string, below = true): FakeDataTransfer {
+function dragBlock(m: Mounted, from: string, to: string, below = true, pressX = -30): FakeDataTransfer {
     const src = domOf(m, from);
     src.dispatchEvent(new window.MouseEvent('mousedown',
-        { bubbles: true, cancelable: true, button: 0, clientX: -30, clientY: 5 }));
+        { bubbles: true, cancelable: true, button: 0, clientX: pressX, clientY: 5 }));
     const dt = new FakeDataTransfer();
     dragEvent('dragstart', src, dt);
     const tgt = domOf(m, to);
@@ -61,6 +61,14 @@ function dragBlock(m: Mounted, from: string, to: string, below = true): FakeData
 }
 
 describe('the drag handle', () => {
+    it('is wherever app.css draws it left of the block, and a press on the words is not a drag', () => {
+        const m = mount([block('h', 'heading', 'T'), block('p1', 'paragraph', 'one'), block('p2', 'paragraph', 'two')]);
+        dragBlock(m, 'p1', 'p2', true, 5);                                   // on the words
+        expect(ids(m.view.state.doc)).toEqual(['heading:h', 'paragraph:p1', 'paragraph:p2']);
+        dragBlock(m, 'p1', 'p2', true, -38);                                 // on the handle, wherever it sits
+        expect(ids(m.view.state.doc)).toEqual(['heading:h', 'paragraph:p2', 'paragraph:p1']);
+    });
+
     it('moves the block, and the payload survives ProseMirror\'s own dragstart', () => {
         const m = mount([block('h', 'heading', 'T'), block('p1', 'paragraph', 'one'), block('p2', 'paragraph', 'two')]);
         const dt = dragBlock(m, 'p1', 'p2');

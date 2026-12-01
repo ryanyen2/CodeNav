@@ -148,8 +148,9 @@ def test_the_file_calls_overlap_and_land_in_file_order(tmp_path):
         time.sleep(0.4 if file == "m0.py" else 0.05)
         with lock:
             live[0] -= 1
-        return [{"id": "n1", "kind": "add_node", "title": f"Feature {file}", "description": "Does it.",
-                 "bindings": [chunks[0]["symbol"]]}]
+        # Cited, so the style check asks nothing more and only the calls' overlap is timed.
+        return [{"id": "n1", "kind": "add_node", "title": f"Feature {file}",
+                 "description": f"[Does it](codoc:{chunks[0]['symbol']}).", "bindings": [chunks[0]["symbol"]]}]
     start = time.monotonic()
     bootstrap(ws, rows, Graph(), propose_file=slow_file, propose_org=fake_org,
               propose_the_brief=lambda *a, **k: {}, concurrency=4, organize=False)
