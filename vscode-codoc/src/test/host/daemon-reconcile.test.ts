@@ -1,10 +1,5 @@
-/**
- * The daemon is kept running by asking for it repeatedly, not by starting it
- * once. extension.ts and daemon-manager.ts import `vscode` and cannot be
- * loaded here, so these read their source and check that each trigger is
- * wired. A trigger that goes missing shows up to a person only as edits that
- * are accepted and never applied.
- */
+// extension.ts and daemon-manager.ts import `vscode`, so these check their source for each reconcile trigger.
+// A missing trigger shows only as edits accepted and never applied.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';

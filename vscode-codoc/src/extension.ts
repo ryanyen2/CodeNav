@@ -1,20 +1,6 @@
 /**
- * extension.ts: what the extension does when VS Code activates it.
- *
- * It registers the Codoc Tree editor (host/provider.ts), keeps a daemon
- * running for the repository, shows the daemon's status in the status bar,
- * and registers the commands in package.json. Setup installs the Python core,
- * picks a provider, builds the first tree and starts the daemon.
- *
- * The daemon is kept running by asking the same question repeatedly: if this
- * is a trusted, initialised, provisioned repository with no live daemon, start
- * one. `reconcileDaemon` asks on activation, on a timer, on a trust grant and
- * on every `.codoc` change, so a missed event costs at most one timer tick.
- * The timer also repaints the status bar, since a daemon that exits changes
- * no file the extension watches.
- *
- * The extension holds no model of the tree. The page reads the daemon's
- * projection and writes ops to the daemon's inbox.
+ * Activation: registers the tree editor and the commands, keeps a daemon running, paints the
+ * status bar. `reconcileDaemon` runs on activation, a timer, a trust grant and every `.codoc` change.
  */
 import * as cp from 'node:child_process';
 import * as fs from 'node:fs';
@@ -24,7 +10,7 @@ import * as vscode from 'vscode';
 import { resetDaemonBackoff, startDaemon, stopDaemon } from './host/daemon-manager';
 import { output } from './host/output';
 import { CodocEditorProvider } from './host/provider';
-import { DEFAULT_HUB_PORT, serveArgs } from './host/serve-manager';
+import { serveArgs } from './host/serve-manager';
 import { bootstrapCredentials } from './host/setup/credentials';
 import { ProvisionCancelledError, WorkspaceUntrustedError, cachedCodoc, ensureUv, provisionCodoc } from './host/setup/provision';
 import { runInTerminal } from './host/terminal';
@@ -43,11 +29,7 @@ function runCodoc(codocPath: string, args: readonly string[], rootDir: string): 
     });
 }
 
-/**
- * Setup, in the order it has to run: uv, the Python core, the provider, the
- * first tree, the daemon. The provider comes before the tree because building
- * the tree calls the model.
- */
+/** uv, the Python core, the provider (building the tree calls the model), the first tree, the daemon. */
 async function runSetup(context: vscode.ExtensionContext, state: Workspace): Promise<void> {
     if (!vscode.workspace.isTrusted) {
         const choice = await vscode.window.showWarningMessage('codoc installs and runs a Python core, so it needs a trusted workspace.', 'Trust Workspace');
@@ -73,7 +55,7 @@ async function runSetup(context: vscode.ExtensionContext, state: Workspace): Pro
             );
         }
         log.appendLine('codoc: starting the daemon…');
-        startDaemon(codoc, rootDir);
+        await startDaemon(codoc, rootDir);
         await vscode.commands.executeCommand('setContext', 'codoc.ready', true);
         void vscode.window.showInformationMessage('codoc is set up.', 'Open Tree').then(c => { if (c === 'Open Tree') void vscode.commands.executeCommand('codoc.open'); });
     } catch (err) {
@@ -92,7 +74,6 @@ export function activate(context: vscode.ExtensionContext): void {
     const state = new Workspace();
     context.subscriptions.push(state);
 
-    /** Run a codoc command in a terminal, where the person can watch and interrupt it. */
     const term = (name: string, args: string[], cwd = state.rootDir) => {
         const codoc = cachedCodoc(context);
         if (!codoc || !cwd) { void vscode.window.showWarningMessage('codoc is not set up yet. Run "codoc: Set up codoc".'); return; }
@@ -120,33 +101,33 @@ export function activate(context: vscode.ExtensionContext): void {
     const reconcileDaemon = (): void => {
         if (!vscode.workspace.isTrusted || !state.rootDir || !state.initialized) return;
         const codoc = cachedCodoc(context);
-        if (codoc) startDaemon(codoc, state.rootDir);
+        if (codoc) void startDaemon(codoc, state.rootDir);
     };
     reconcileDaemon();
-    // The tick repaints too: a daemon that exits writes nothing, so no file
-    // event says it stopped.
-    const daemonTicker = setInterval(() => { reconcileDaemon(); paint(); }, DAEMON_RECONCILE_MS);
+    // Repaint on the tick too: a daemon that exits writes no file we watch.
+    const daemonTicker = setInterval(() => { reconcileDaemon(); void state.probe(); paint(); }, DAEMON_RECONCILE_MS);
     context.subscriptions.push({ dispose: () => clearInterval(daemonTicker) },
         vscode.workspace.onDidGrantWorkspaceTrust(() => reconcileDaemon()),
         state.onDidChange(() => reconcileDaemon()),
         { dispose: () => stopDaemon() });
 
     const staticDir = vscode.Uri.joinPath(context.extensionUri, 'dist', 'webview').fsPath;
-    const serve = (tunnel: boolean) => { if (state.rootDir) term('serve', serveArgs({ root: state.rootDir, port: DEFAULT_HUB_PORT, staticDir, tunnel })); };
+    const serve = (tunnel: boolean) => { if (state.rootDir) term('serve', serveArgs({ root: state.rootDir, staticDir, tunnel })); };
     context.subscriptions.push(
         vscode.commands.registerCommand('codoc.setup', () => runSetup(context, state)),
         vscode.commands.registerCommand('codoc.startDaemon', () => {
             if (!state.rootDir) return;
-            // A person asked, so try again whatever happened last time.
+            // A person asked: retry whatever the crash budget says.
             resetDaemonBackoff();
             const codoc = cachedCodoc(context);
             if (!codoc) { void vscode.commands.executeCommand('codoc.setup'); return; }
-            if (!startDaemon(codoc, state.rootDir)) void vscode.window.showInformationMessage('A codoc daemon is already running for this repo.');
+            void startDaemon(codoc, state.rootDir).then(started => {
+                if (!started) void vscode.window.showInformationMessage('A codoc daemon is already running for this repo.');
+            });
         }),
         vscode.commands.registerCommand('codoc.open', async () => {
             if (!state.codocDir) { void vscode.window.showInformationMessage('Open a folder with a .codoc workspace, or run "codoc: Set up codoc".'); return; }
-            // The editor is registered for this file. Until the daemon has
-            // published its export, an empty one stands in as the handle.
+            // The editor opens on tree.codoc; an empty one stands in until the daemon exports it.
             const uri = vscode.Uri.file(path.join(state.codocDir, 'tree.codoc'));
             if (!fs.existsSync(uri.fsPath)) fs.writeFileSync(uri.fsPath, '', 'utf8');
             await vscode.commands.executeCommand('vscode.openWith', uri, CodocEditorProvider.viewType);
@@ -156,10 +137,13 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.commands.registerCommand('codoc.serve.startTunnel', () => serve(true)),
         vscode.commands.registerCommand('codoc.find', () => CodocEditorProvider.find(false)),
         vscode.commands.registerCommand('codoc.replace', () => CodocEditorProvider.find(true)),
+        vscode.commands.registerCommand('codoc.toggleOutline', () => CodocEditorProvider.toActive({ kind: 'outline' })),
+        vscode.commands.registerCommand('codoc.goTo', () => CodocEditorProvider.toActive({ kind: 'go-to' })),
+        // Swallows keys the page handles itself (⌘B, ⌘K) so VS Code does not act on them too.
+        vscode.commands.registerCommand('codoc.pageKey', () => undefined),
         vscode.window.registerUriHandler({ handleUri(uri) { if (uri.path === '/setup') void vscode.commands.executeCommand('codoc.setup'); } }),
     );
 
-    // A folder with neither a tree nor an installed core: offer setup once per activation.
     if (state.rootDir && !state.initialized && !cachedCodoc(context) && vscode.workspace.isTrusted) {
         void vscode.window.showInformationMessage('codoc can index this repo and build a feature tree for it.', 'Set up codoc')
             .then(c => { if (c === 'Set up codoc') void vscode.commands.executeCommand('codoc.setup'); });

@@ -10,9 +10,7 @@ from codoc.workspace.layout import SERVE_LOCK
 
 
 def test_a_serve_lock_naming_some_other_live_program_claims_nothing(tmp_path):
-    """After a crash or a reboot the pid in serve.lock can belong to another
-    program. The next hub starts, and supervises a daemon, without anyone
-    deleting the file by hand."""
+    """After a crash or reboot its pid may belong to another program; nobody has to delete the file."""
     cd = tmp_path / ".codoc"
     cd.mkdir()
     other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])

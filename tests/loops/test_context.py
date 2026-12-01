@@ -4,9 +4,7 @@ from tests.helpers import kind_block, seed
 
 
 def test_written_by_treats_a_loop_lifted_diagram_as_machine_prose(tmp_path):
-    """context.written_by feeds the prompt's written_by. A feature whose paragraph the loop wrote and whose
-    diagram the loop lifted is machine-written; a person's comment thread on it
-    (out of flow, never exported) must not turn the whole feature human."""
+    """A person's margin comment does not make a machine-written feature human."""
     from codoc.loops.context import block_written_by, written_by
     ws = Workspace(tmp_path / ".codoc"); seed(ws, actor="loop")
     kind_block(ws, "diagram", {"source": "flowchart TB\n  a --> b"}, after="p1", actor="loop")
@@ -18,8 +16,7 @@ def test_written_by_treats_a_loop_lifted_diagram_as_machine_prose(tmp_path):
 
 
 def test_a_kind_without_code_reaches_the_model_by_its_words(tmp_path, monkeypatch):
-    """A block whose kind this process has no code for still shows its Text
-    fields' words, under its kind's name, in the context and the directive."""
+    """A block whose kind has no code here shows its Text fields' words under its kind's name."""
     from codoc.calculus import doc
     from codoc.loops.context import feature_entry
     from codoc.loops.realize import directive

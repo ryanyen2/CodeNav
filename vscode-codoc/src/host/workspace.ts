@@ -1,13 +1,6 @@
 /**
- * workspace.ts: which folder holds `.codoc`, and what the daemon says about it.
- *
- * The extension host keeps no model of the tree. It needs the repository root,
- * whether that root has been initialised, whether a daemon is running, and the
- * daemon's `status.json` for the status bar. `Workspace` watches the files
- * those answers come from and fires `onDidChange` when any of them changes.
- *
- * One root per window: the first workspace folder that contains `.codoc`, or
- * the first folder when none does.
+ * The repository root (the first folder holding `.codoc`, else the first folder) and what the
+ * daemon says about it. `probe` is async, so the status bar can lag; the relay never waits on it.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -21,6 +14,8 @@ export class Workspace implements vscode.Disposable {
     readonly rootDir: string | null;
     status: Status = {};
     provisioning = false;
+    /** As last probed. */
+    daemonRunning = false;
     private readonly emitter = new vscode.EventEmitter<void>();
     readonly onDidChange = this.emitter.event;
     private readonly subs: vscode.Disposable[] = [];
@@ -44,16 +39,21 @@ export class Workspace implements vscode.Disposable {
         return !!this.codocDir && fs.existsSync(path.join(this.codocDir, 'log'));
     }
 
-    get daemonRunning(): boolean {
-        return !!this.codocDir && daemonRunning(this.codocDir);
-    }
-
     refresh(): void {
         try {
             this.status = JSON.parse(fs.readFileSync(path.join(this.codocDir!, 'status.json'), 'utf8')) as Status;
         } catch {
             this.status = {};
         }
+        this.emitter.fire();
+        void this.probe();
+    }
+
+    /** Re-ask whether a daemon runs; fire when the answer changed. */
+    async probe(): Promise<void> {
+        const up = !!this.codocDir && await daemonRunning(this.codocDir);
+        if (up === this.daemonRunning) return;
+        this.daemonRunning = up;
         this.emitter.fire();
     }
 
@@ -76,10 +76,10 @@ function detectRoot(): string | null {
     return folders[0]?.uri.fsPath ?? null;
 }
 
-/** The status bar item: one line saying what the person owes, and the command a click runs. */
-export function statusBarView(ws: Workspace, hasExecs: boolean): { text: string; tooltip: string; command: string | undefined; warn: boolean } {
+/** The status bar: what the person owes, and the command a click runs. */
+export function statusBarView(ws: Workspace, hasCodoc: boolean): { text: string; tooltip: string; command: string | undefined; warn: boolean } {
     if (ws.provisioning) return { text: '$(cloud-download) codoc: setting up…', tooltip: 'installing and indexing', command: undefined, warn: false };
-    if (!ws.initialized || !hasExecs) return { text: '$(sparkle) codoc: set up', tooltip: 'index this repo and build its feature tree', command: 'codoc.setup', warn: false };
+    if (!ws.initialized || !hasCodoc) return { text: '$(sparkle) codoc: set up', tooltip: 'index this repo and build its feature tree', command: 'codoc.setup', warn: false };
     if (!ws.daemonRunning) return { text: '$(debug-disconnect) codoc: daemon off', tooltip: 'edits wait until the daemon runs', command: 'codoc.startDaemon', warn: true };
     const st = ws.status;
     const n = st.features ?? 0;

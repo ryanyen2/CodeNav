@@ -1,10 +1,11 @@
-"""The roles table and the policy: who may write what, what a suggester's
-writes become, and that replay keeps what was recorded."""
+"""The roles table and the policy: who may write what, what a suggester's writes become, and that replay
+keeps what was recorded."""
 from codoc.calculus import ops as K
 from codoc.calculus.derive import markdown
 from codoc.calculus.doc import HEADING, PARAGRAPH
 from codoc.calculus.ids import START
-from codoc.calculus.store import Store
+from codoc.calculus.ops import Op
+from codoc.calculus.store import Plan, Store
 from codoc.calculus.text import SUGGEST_DEL
 from codoc.workspace import Roles, Workspace
 from codoc.workspace import log as L
@@ -34,10 +35,9 @@ def test_agents_write_no_verdicts_and_suggesters_ride_only_their_own_plans(tmp_p
 
 def test_roles_table_over_every_kind():
     roles = Roles({"human:local": "owner", "human:m": "maintainer"})
-    from codoc.calculus.ops import Op
     store = Store()
-    store.plans["p-mine"] = __import__("codoc.calculus.store", fromlist=["Plan"]).Plan("p-mine", "human:gh:s")
-    store.plans["p-theirs"] = __import__("codoc.calculus.store", fromlist=["Plan"]).Plan("p-theirs", "loop")
+    store.plans["p-mine"] = Plan("p-mine", "human:gh:s")
+    store.plans["p-theirs"] = Plan("p-theirs", "loop")
 
     def allowed(actor, kind, plan=None):
         return roles.policy(store, Op(id="x:1", at="", actor=actor, batch="", kind=kind, plan=plan)) is None
@@ -47,7 +47,7 @@ def test_roles_table_over_every_kind():
         assert allowed("agent:a", kind) == (kind not in K.OWNER_ONLY)
         assert allowed("loop", kind) == (kind not in K.OWNER_ONLY or kind == K.FEATURE_REALIZED)
         assert allowed("human:gh:s", kind) == (kind == K.PLAN_OPEN)
-        # The policy allows the rest; apply's not_plannable decides. Bindings are never a suggester's.
+        # apply's not_plannable decides the rest; bindings are never a suggester's.
         assert allowed("human:gh:s", kind, "p-mine") == (not kind.startswith("bind."))
         assert not allowed("human:gh:s", kind, "p-theirs") or kind == K.PLAN_OPEN
 
@@ -81,9 +81,7 @@ def test_the_local_person_is_their_git_email_and_human_local_without_one(tmp_pat
     assert I.actor_for("ide", named / ".codoc") == I.actor_for("cli", named / ".codoc") == "human:ada@example.com"
     assert I.actor_for("ide", bare / ".codoc") == "human:local"
     assert I.actor_for("ide", tmp_path / "no-repo" / ".codoc") == "human:local"
-    # The status the editor reads says who the page's person is.
     assert write_status(named / ".codoc", Store())["actor"] == "human:ada@example.com"
-    # Every git person is an owner, since they can push; a hub sign-in is a suggester; the table wins.
     roles = Roles.load(named / ".codoc")
     assert roles.role("human:ada@example.com") == roles.role("human:bob@example.com") == "owner"
     assert roles.role("human:gh:bob") == "suggest"
@@ -108,12 +106,10 @@ def test_a_later_demotion_does_not_rewrite_what_was_written(tmp_path):
     ws2 = Workspace(cd)
     assert ws2.store.by_id[acc.id].conflict is None and ws2.store.by_id[bad.id].conflict == "authority"
     assert ws2.store.state_fingerprint() == fp
-    # …and the new table is what judges the next op she writes.
     assert ws2.submit([{"kind": K.PLAN_REJECT, "target": {"pid": pid}, "payload": {}}], actor="human:alice")[0].conflict == "authority"
 
 
 def test_demotion_after_the_fact_does_not_rewrite_history(tmp_path):
-    """A recorded success replays as a success, whatever the table says now."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     write_roles(cd, {"human:gh:alice": "maintainer"})
@@ -138,7 +134,6 @@ def test_recorded_conflict_replays_as_that_conflict_and_fingerprint_holds(tmp_pa
     pid = ws.open_plan(actor="loop", kind="edit", target="p1")
     bad = ws.submit([{"kind": K.PLAN_ACCEPT, "target": {"pid": pid}, "payload": {}}], actor="human:gh:bob")[0]
     assert bad.conflict == "authority"
-    # an unknown-anchor conflict too
     ua = ins(ws, "p1", ["s-nope:1", 0], "x")
     assert ua.conflict == "unknown_anchor"
     fp = ws.store.state_fingerprint()
@@ -152,16 +147,14 @@ def test_recorded_conflict_replays_as_that_conflict_and_fingerprint_holds(tmp_pa
 
 
 def test_a_suggesters_backspace_becomes_a_suggest_del_under_their_plan(tmp_path):
-    """A suggester's edit on the trunk is applied as a plan of theirs. A plan
-    proposes and never kills, so their range `text.delete` becomes the plan's
-    `suggest_del` over the range, as `as_plan_bodies` does for an ingest."""
+    """A plan never kills, so a suggester's range delete becomes their plan's `suggest_del`."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
     r = refs(ws, "p1")
     I.submit(cd, "hub-alice", [sub("d1", K.TEXT_DELETE, {"bid": "p1", "path": "text"}, {"from": list(r[0]), "to": list(r[6])})])
     ops = ws.drain_inbox()
     assert [o.conflict for o in ops if o.kind != K.PLAN_OPEN] == [None], [(o.kind, o.conflict) for o in ops]
-    assert T(ws.store, "p1") == "Retries once."                       # proposed, not destroyed
+    assert T(ws.store, "p1") == "Retries once."
     t = ws.store.blocks["p1"].text()
     sd = [m for m in t.marks if m.kind == SUGGEST_DEL]
     assert sd and ws.store.plans[sd[0].attrs["plan"]].actor == "human:gh:alice", [m.to_json() for m in t.marks]
@@ -169,8 +162,7 @@ def test_a_suggesters_backspace_becomes_a_suggest_del_under_their_plan(tmp_path)
 
 
 def test_a_suggesters_segments_delete_strikes_only_the_characters_it_names(tmp_path):
-    """The editor sends the exact characters it deleted. As a proposal, the
-    strike covers those and not a word the owner typed between them since."""
+    """The strike covers the characters named, not a word the owner typed between them since."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)                          # "Retries once."
     r = refs(ws, "p1")
@@ -188,9 +180,8 @@ def test_a_suggesters_segments_delete_strikes_only_the_characters_it_names(tmp_p
 
 
 def test_a_contributor_backspacing_over_their_own_proposal_removes_it(tmp_path):
-    """A suggester's range delete over only their own proposed words removes
-    them: typing ' More.' and backspacing over it leaves nothing to accept. A
-    range that also covers a word of the trunk's is still a proposal."""
+    """A range delete over only their own proposed words removes them; one that also covers the trunk's
+    words is still a proposal."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
     r = refs(ws, "p1")
@@ -203,7 +194,6 @@ def test_a_contributor_backspacing_over_their_own_proposal_removes_it(tmp_path):
     assert all(o.conflict is None for o in ops), [(o.kind, o.conflict) for o in ops]
     assert T(ws.store, "p1") == "Retries once."
     assert not [m for m in ws.store.blocks["p1"].text().marks if m.kind == SUGGEST_DEL]
-    # …but a range that also covers a word of the trunk's is still a proposal.
     I.submit(cd, "hub-alice", [sub("d2", K.TEXT_DELETE, {"bid": "p1", "path": "text"},
                                     {"from": list(r[0]), "to": list(r[6])}, batch="b3")])
     ws.drain_inbox()
@@ -213,9 +203,7 @@ def test_a_contributor_backspacing_over_their_own_proposal_removes_it(tmp_path):
 
 
 def test_a_contributor_backspacing_over_their_own_words_and_a_dead_trunk_letter_takes_their_words_back(tmp_path):
-    """`deleted_ops` asks which ops minted the live characters a range names. A
-    trunk letter already dead between the suggester's words is not one the
-    delete kills, so the range is still their own words to take back."""
+    """A trunk letter already dead between the suggester's words is not one the delete kills."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
     r = refs(ws, "p1")                                          # "Retries once."
@@ -236,14 +224,8 @@ def test_a_contributor_backspacing_over_their_own_words_and_a_dead_trunk_letter_
 
 
 def test_a_contributor_cannot_revive_words_the_maintainer_deleted(tmp_path):
-    """A restore is judged by the delete it undoes, not by who minted the
-    characters. A maintainer removing a plan's words is an ordinary trunk
-    delete, and a proposal does not get to answer it.
-
-    Everything a suggester writes is tagged with their plan, and the applier
-    holds a tagged restore to a delete of the same plan, so the refusal is
-    `not_this_plans_delete`, not `authority`. The policy reads plans, not the
-    document, so `codoc validate-logs` can judge a foreign log the same way."""
+    """A restore is judged by the delete it undoes: a tagged restore of a maintainer's trunk delete is
+    `not_this_plans_delete`, while undoing their own delete stands."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
     r = refs(ws, "p1")
@@ -256,14 +238,13 @@ def test_a_contributor_cannot_revive_words_the_maintainer_deleted(tmp_path):
                                     {"segments": [[ins.id, 0, 6]], "by": gone.id}, batch="b2")])
     assert [o.conflict for o in ws.drain_inbox()] == ["not_this_plans_delete"]
     assert T(ws.store, "p1") == "Retries once."
-    # …while undoing a delete of THEIR own stands, which is what it has to keep.
     I.submit(cd, "hub-alice", [sub("i2", K.TEXT_INSERT, {"bid": "p1", "path": "text"}, {"after": list(r[-1]), "text": " Twice."}, batch="b3")])
     second = [o for o in ws.drain_inbox() if o.kind == K.TEXT_INSERT][0]
     I.submit(cd, "hub-alice", [sub("d2", K.TEXT_DELETE, {"bid": "p1", "path": "text"},
                                     {"from": [second.id, 0], "to": [second.id, 6]}, batch="b4")])
     theirs = [o for o in ws.drain_inbox() if o.kind == K.TEXT_DELETE][0]
     assert theirs.conflict is None and T(ws.store, "p1") == "Retries once."
-    undo = theirs.inverse[0]                            # exactly what the editor's undo sends
+    undo = theirs.inverse[0]
     I.submit(cd, "hub-alice", [sub("u2", undo["kind"], undo["target"], undo["payload"], batch="b5")])
     assert [o.conflict for o in ws.drain_inbox()] == [None]
     assert T(ws.store, "p1") == "Retries once. Twice."
@@ -271,8 +252,7 @@ def test_a_contributor_cannot_revive_words_the_maintainer_deleted(tmp_path):
 
 
 def test_a_suggesters_no_op_ingest_leaves_no_empty_open_plan(tmp_path):
-    """The drain opens the suggester's plan before it knows whether anything
-    will land under it, and withdraws it when nothing did."""
+    """The drain withdraws the suggester's plan when nothing landed under it."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
     I.submit(cd, "hub-alice", [sub("i1", "ingest", {"bid": "p1", "path": "text"},
@@ -280,7 +260,6 @@ def test_a_suggesters_no_op_ingest_leaves_no_empty_open_plan(tmp_path):
     ws.drain_inbox()
     empty = [p for p in ws.store.plans.values() if p.status == "open" and not p.ops]
     assert not empty, [(p.id, p.actor, p.ops) for p in empty]
-    # and a batch whose only op conflicts (unknown anchor)
     I.submit(cd, "hub-alice", [sub("x1", K.TEXT_INSERT, {"bid": "p1", "path": "text"}, {"after": ["s-nope:1", 0], "text": "x"}, batch="b2")])
     ws.drain_inbox()
     empty = [p for p in ws.store.plans.values() if p.status == "open" and not p.ops]
@@ -289,8 +268,7 @@ def test_a_suggesters_no_op_ingest_leaves_no_empty_open_plan(tmp_path):
 
 
 def test_a_contributor_typing_over_several_settles_leaves_one_proposal(tmp_path):
-    """The editor flushes every 350 ms. A plan per flush would leave the
-    maintainer four verdicts to give on one sentence."""
+    """One plan across the editor's 350 ms flushes, not a verdict per flush."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     from codoc.workspace.config import write_config
@@ -310,10 +288,7 @@ def test_a_contributor_typing_over_several_settles_leaves_one_proposal(tmp_path)
 
 
 def test_a_contributor_cannot_revive_words_they_withdrew_once_the_plan_is_decided(tmp_path):
-    """Propose, withdraw, wait for the verdict, restore: the restore
-    conflicts. Everything a suggester writes rides in their plan, and a decided
-    plan takes no more ops, so the words stay dead after an accept and after a
-    reject, and the `rejected` read mode does not show them."""
+    """Propose, withdraw, verdict, restore: a decided plan takes no more ops, so the words stay dead."""
     for verdict in (K.PLAN_ACCEPT, K.PLAN_REJECT):
         cd = tmp_path / verdict / ".codoc"
         ws = Workspace(cd); seed(ws)
@@ -324,7 +299,7 @@ def test_a_contributor_cannot_revive_words_they_withdrew_once_the_plan_is_decide
         I.submit(cd, "hub-alice", [sub("d1", K.TEXT_DELETE, {"bid": "p1", "path": "text"},
                                         {"segments": [[ins.id, 0, 6]]}, batch="b2")])
         gone = [o for o in ws.drain_inbox() if o.kind == K.TEXT_DELETE][0]
-        assert gone.conflict is None and gone.plan == ins.plan   # their own words, in their own plan
+        assert gone.conflict is None and gone.plan == ins.plan
         ws.submit([{"kind": verdict, "target": {"pid": ins.plan}, "payload": {}}], actor=H)
         I.submit(cd, "hub-alice", [sub("u1", K.TEXT_RESTORE, {"bid": "p1", "path": "text"},
                                         {"segments": [[ins.id, 0, 6]], "by": gone.id}, batch="b3")])
@@ -336,11 +311,8 @@ def test_a_contributor_cannot_revive_words_they_withdrew_once_the_plan_is_decide
 
 
 def test_a_contributors_typo_corrected_within_one_flush_is_not_struck_as_a_proposal(tmp_path):
-    """The editor batches a flush, so an insert and the Backspace over it
-    arrive together when somebody corrects a typo, with `$cid` refs naming an
-    op the daemon has not minted yet. The drain resolves those refs before it
-    asks whether the range is the suggester's own words, so the correction
-    removes the typo instead of striking it."""
+    """An insert and the Backspace over it in one flush: `$cid` refs resolve first, so the typo is removed,
+    not struck."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
     r = refs(ws, "p1")
@@ -357,9 +329,7 @@ def test_a_contributors_typo_corrected_within_one_flush_is_not_struck_as_a_propo
 
 
 def test_a_client_cannot_send_fields_only_a_snapshot_writes(tmp_path):
-    """A hub client claims the owner's insert as a plan op, adds a block whose
-    text is pre-attributed to the owner, and restores a bold the owner never
-    placed. None of it holds once the owner rejects the open plans."""
+    """Claiming the owner's insert as a plan op, pre-attributed text and an unplaced bold: none holds."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
     owner = next(o for o in ws.store.ops if o.kind == K.TEXT_INSERT and o.target["bid"] == "p1")
@@ -394,11 +364,7 @@ def test_validate_logs_flags_a_snapshot_only_field_in_a_session_file(tmp_path):
 
 
 def test_who_may_resolve_a_thread_is_whoever_wrote_the_message_the_margin_reads(tmp_path):
-    """A thread's status is its first message's (``derive.first_message``), so
-    the person who may set it is that message's author. Block c-x is the
-    owner's, in thread c-z; mallory's c-b is the one message of thread c-x,
-    so she may resolve it. Her reply placed ahead of the owner's thread o-1
-    is not its first message, so she may not resolve that one through it."""
+    """Mallory may resolve thread c-x, whose one message is hers, but not o-1 through a reply ranked ahead."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed_loop(ws)
@@ -426,11 +392,7 @@ def test_who_may_resolve_a_thread_is_whoever_wrote_the_message_the_margin_reads(
 
 
 def test_a_suggester_writes_through_their_own_comment_only_into_that_comment(tmp_path):
-    """The policy judges a text op by the block it names and lets a suggester
-    write untagged into a comment of their own. The applier refuses an op
-    whose characters another block holds (``bad_anchor``), so naming that
-    comment carries no insert, link, delete, restore or removal of a proposal
-    into the owner's paragraph."""
+    """Naming their own comment carries no op into the owner's paragraph (``bad_anchor``)."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed_loop(ws)
@@ -466,11 +428,7 @@ def test_a_suggester_writes_through_their_own_comment_only_into_that_comment(tmp
 
 
 def test_a_suggester_places_and_takes_off_only_the_anchor_of_a_comment_they_added(tmp_path):
-    """A ``comment`` mark is the anchor of the message its ``attrs.block``
-    names, so it is that message's author's. Mallory anchors her own comment
-    and takes that anchor off again; taking off the owner's anchor, by its
-    placer or by its range, or placing one for the owner's comment, is
-    refused, and the owner's thread stays anchored."""
+    """An anchor mark belongs to the author of the message its ``attrs.block`` names."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed_loop(ws)
@@ -504,9 +462,7 @@ def test_a_suggester_places_and_takes_off_only_the_anchor_of_a_comment_they_adde
 
 
 def test_a_suggester_deletes_in_their_own_comment_and_undoes_it(tmp_path):
-    """A Backspace inside a comment is a delete on the trunk, not a strike in a
-    plan, and its undo (``text.restore``) is a comment op too, so a contributor
-    can take back and give back words of their own comment."""
+    """A delete inside a comment is a trunk delete, not a strike, and its undo is a comment op too."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed(ws)

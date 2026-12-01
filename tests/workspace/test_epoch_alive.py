@@ -1,10 +1,5 @@
-"""epoch_alive: the lease-based liveness check.
-
-`epoch.open=True` alone is not trustworthy — the `Stop`/`SessionEnd` hooks are
-the only writers that clear it, and neither fires on a hard kill (Esc, SIGKILL,
-closed window). `epoch_alive` additionally requires a fresh activity.json write
-within the TTL, so a dead session self-heals instead of reading as active forever.
-"""
+"""epoch_alive: open counts only while activity.json keeps being written, since a hard kill never
+clears it."""
 from __future__ import annotations
 
 import json
@@ -35,7 +30,6 @@ def test_dead_when_closed(tmp_path):
 
 
 def test_dead_when_stale_despite_open_flag(tmp_path):
-    """The core lease behavior: open=True but no write in TTL seconds → dead."""
     codoc_dir = tmp_path / ".codoc"
     codoc_dir.mkdir()
     _write(codoc_dir, open=True)

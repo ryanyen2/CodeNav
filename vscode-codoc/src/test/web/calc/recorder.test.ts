@@ -49,9 +49,7 @@ describe('Recorder', () => {
     });
 
     it('deletes by segments: exactly the characters on the page, the unacked ones by client id', () => {
-        // "ab" by s:1 then "cd" by s:2: the store may hold another actor's
-        // words between them that this page has not seen. A range from "b" to
-        // "c" would kill those too.
+        // The store may hold unseen words between "b" (s:1) and "c" (s:2); a range would kill them too.
         const p = proj([block('p', 'paragraph', 'abcd', [['s:1', 0, 2], ['s:2', 2, 4]])]);
         (p.blocks[0].fields.text as { runs: Array<{ k0: number }> }).runs[1].k0 = 0;
         const { doc, shadows } = docFrom(schema, p);

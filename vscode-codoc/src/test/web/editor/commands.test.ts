@@ -72,15 +72,18 @@ describe('structural commands', () => {
         expect(shadows.get('p')!.text()).toBe('New');
     });
 
-    it('Tab moves a heading in place one level deeper with its range; drag moves a heading with everything it dominates', () => {
+    it('Tab moves a heading in place under its previous sibling with its range; drag moves a heading with everything it dominates', () => {
         const { doc } = docFrom(schema, proj([block('a', 'heading', 'A'), block('p', 'paragraph', 'x'),
                                                         block('b', 'heading', 'B', 2), block('q', 'paragraph', 'y'), block('c', 'heading', 'C')]));
         const state = at(EditorState.create({ schema, doc }), 1);
-        const r = indent(state, 1)!;
-        expect(r.ops).toEqual([{ kind: 'block.move', target: { bid: 'a' }, payload: { after: 'START', level_delta: 1 } }]);
+        expect(indent(state, 1)).toBeNull();                 // the first feature has no sibling to go under
+        let cAt = 0;
+        doc.forEach((n, pos) => { if (n.attrs.bid === 'c') cAt = pos + 1; });
+        const r = indent(at(state, cAt), 1)!;
+        expect(r.ops).toEqual([{ kind: 'block.move', target: { bid: 'c' }, payload: { after: 'q', level_delta: 1 } }]);
         const levels: number[] = [];
         r.tr.doc.forEach(n => { if (n.type.name === 'heading') levels.push(n.attrs.level); });
-        expect(levels).toEqual([2, 3, 1]);
+        expect(levels).toEqual([1, 2, 2]);
         const m = moveBlock(state, 'a', 'c')!;
         expect(m.ops).toEqual([{ kind: 'block.move', target: { bid: 'a' }, payload: { after: 'c', level_delta: 0 } }]);
         expect(ids(m.tr.doc)).toEqual(['heading:c', 'heading:a', 'paragraph:p', 'heading:b', 'paragraph:q']);
@@ -92,8 +95,7 @@ describe('structural commands', () => {
                                                         block('b', 'heading', 'B', 2), block('c', 'heading', 'C')]));
         const state = EditorState.create({ schema, doc });
         const g = deleteFeature(state, env(shadows), 'a')!;
-        // No bind.detach here: block.delete detaches and records, so an undo
-        // re-attaches; sending our own would conflict as not_bound.
+        // No bind.detach: block.delete detaches itself; our own would conflict as not_bound.
         expect(g.ops.map(o => o.kind)).toEqual(['block.delete', 'block.set']);
         expect(ids(g.tr.doc)).toEqual(['heading:b', 'heading:c']);
         expect(g.tr.doc.child(0).attrs.level).toBe(1);

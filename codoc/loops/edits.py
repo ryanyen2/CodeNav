@@ -1,6 +1,4 @@
-"""Tree edits → ops.
-
-A tree edit is what a model pass or a coding agent says about the tree, as JSON:
+"""Tree edits → ops. A tree edit is what a model pass or a coding agent says about the tree:
 
     attach       {feature_id, bindings}
     detach       {feature_id, bindings}
@@ -8,16 +6,11 @@ A tree edit is what a model pass or a coding agent says about the tree, as JSON:
     amend        {feature_id, title?, blocks: [{id, text} | {id, delete: true} | {text}]}
     move_node    {feature_id, parent_id?}
     delete_node  {feature_id}
+    note         {feature_id, id, text}    a margin note on block ``id``
 
-- ``bindings`` is a list of symbols, each ``file::symbol_path``.
-- ``description`` and each ``text`` are Markdown (``calculus.block_md``).
-- ``id`` on an ``add_node`` is a temporary name; a later edit in the same reply
-  may use it as ``parent_id``.
-
-``Compiler.compile`` turns one edit into a ``Change``. It reads the store and
-writes nothing. Where the change lands (the trunk or a plan, as which actor,
-citing which hand-off) is the caller's decision: the bootstrap, the reflect
-pass and the MCP tools each apply a ``Change`` through their own writer.
+``bindings`` are ``file::symbol_path``; ``description`` and ``text`` are Markdown; an
+``add_node``'s ``id`` is a temporary name later edits may use as ``parent_id``.
+``Compiler.compile`` reads the store and writes nothing; where a ``Change`` lands is the caller's.
 """
 from __future__ import annotations
 
@@ -27,18 +20,20 @@ from dataclasses import dataclass, field
 from codoc.calculus import block_md
 from codoc.calculus import ops as K
 from codoc.calculus.block_md import BlockSpec
+from codoc.calculus.derive import field_text
 from codoc.calculus.doc import HEADING, ITEMS, PROSE, SOURCE
-from codoc.calculus.ids import START
+from codoc.calculus.ids import START, new_block_id
 from codoc.calculus.ingest import block_bodies, concat_bodies
 from codoc.calculus.store import Store
+from codoc.calculus.text import COMMENT
+from codoc.loops.context import notes
 
-KINDS = ("attach", "detach", "add_node", "amend", "move_node", "delete_node")
-# The plan an edit opens when it lands as a proposal; any other edit is an `edit` plan.
+KINDS = ("attach", "detach", "add_node", "amend", "move_node", "delete_node", "note")
+# The plan kind an edit opens as a proposal; any other edit opens an `edit` plan.
 PLAN_KIND = {"add_node": "add", "move_node": "move", "delete_node": "delete"}
 
 
 def delete_open(store: Store, fid: str) -> bool:
-    """Whether ``fid`` is already proposed for deletion by an open plan."""
     return any(pl.kind == "delete" and pl.target == fid for pl in store.open_plans.values())
 
 
@@ -52,13 +47,8 @@ class Rewrite:
 
 @dataclass
 class Change:
-    """What one edit asks for.
-
-    ``bodies`` is one batch, to be submitted unchanged (it carries ``$ins``
-    anchors). ``rewrites`` are ingests of existing fields. ``strikes`` are
-    blocks proposed for removal, which only a plan can carry
-    (``strike_bodies``). ``structural`` says the change adds, removes, moves or
-    re-kinds a block, as opposed to only rewording text and binding code."""
+    """What one edit asks for. ``bodies`` is one batch, submitted unchanged (it carries ``$ins``
+    anchors); ``strikes`` only a plan can carry; ``structural``: it adds, removes, moves or re-kinds a block."""
     kind: str
     target: str | None = None
     note: str = ""
@@ -71,8 +61,7 @@ class Change:
 
 
 def validate(raw) -> str | None:
-    """Why ``raw`` cannot be compiled, or None. Shape only: ids are checked
-    against the store by ``compile``."""
+    """Why ``raw`` cannot be compiled, or None. Shape only: ``compile`` checks ids."""
     if not isinstance(raw, dict):
         return "not an object"
     kind = raw.get("kind")
@@ -89,6 +78,8 @@ def validate(raw) -> str | None:
         return f"{kind}.bindings must be a list"
     if kind in ("attach", "detach") and not raw.get("bindings"):
         return f"{kind}.bindings is empty"
+    if kind == "note" and not (isinstance(raw.get("id"), str) and (raw.get("text") or "").strip()):
+        return "note needs the block's id and a text"
     blocks = raw.get("blocks")
     if blocks is not None:
         if kind != "amend" or not isinstance(blocks, list) or not all(isinstance(e, dict) for e in blocks):
@@ -104,8 +95,7 @@ def validate(raw) -> str | None:
 
 
 def symbol(binding) -> str | None:
-    """A binding as its key, ``file::symbol_path``. A ``[file, symbol]`` pair
-    is read too, since the symbol alone says the file."""
+    """A binding as ``file::symbol_path``; a ``[file, symbol]`` pair is read too."""
     if isinstance(binding, (list, tuple)) and len(binding) == 2:
         binding = binding[1]
     return binding if isinstance(binding, str) and "::" in binding else None
@@ -116,28 +106,17 @@ def one_line(md: str) -> str:
 
 
 def title_from_file(file: str) -> str:
-    """A title for a file nobody has described: its stem as words
-    (``rate_limit.py`` → ``Rate limit``)."""
+    """``rate_limit.py`` → ``Rate limit``."""
     stem = os.path.splitext(os.path.basename(file))[0]
     words = stem.replace("-", " ").replace("_", " ").strip()
     return (words[:1].upper() + words[1:]) if words else file
 
 
 class Compiler:
-    """Compiles the edits of one reply, in order. It remembers the nodes it
-    has minted, so a later edit can name one as its parent whether or not the
-    caller has applied the earlier change yet.
-
-    A new or moved node names its parent (``under``) and the applier places it
-    as that parent's last child when the op applies. So the changes of one
-    reply land the same whether the caller applies each before compiling the
-    next or compiles them all first.
-
-    ``hashes`` maps a symbol to ``(fingerprint, types_hash)`` for the
-    chunks the caller knows; a binding outside it is attached without hashes.
-    ``bindable``, when given, is the set of symbols an edit may bind;
-    anything else is dropped (a model may only place the code it was shown).
-    ``cites`` is the hand-off the edits report building, when they do."""
+    """Compiles one reply's edits in order, remembering the nodes it minted so a later edit may
+    name one as parent. A node is placed by ``under`` when its op applies, so the changes land the
+    same whether applied one by one or all at the end. ``hashes``: symbol → ``(fingerprint,
+    types_hash)``; ``bindable``: the only symbols an edit may bind; ``cites``: the hand-off built."""
 
     def __init__(self, store: Store, *, hashes: dict | None = None, bindable: set | None = None,
                  cites: str | None = None) -> None:
@@ -147,16 +126,14 @@ class Compiler:
         self.cites = cites
         self.minted: dict[str, str] = {}                 # temporary id -> heading id
 
-    # ── entry ──────────────────────────────────────────────────────────────
     def compile(self, raw: dict) -> Change:
         err = validate(raw)
         if err:
             return Change(str(raw.get("kind") if isinstance(raw, dict) else ""), refused=err)
-        change = getattr(self, "_" + raw["kind"])(raw)
+        change = getattr(self, "_" + raw["kind"])(raw)   # _attach, _detach, _add_node, ...
         change.note = raw.get("rationale") or change.note
         return change
 
-    # ── the edits ──────────────────────────────────────────────────────────
     def _attach(self, raw: dict) -> Change:
         fid = self._feature(raw["feature_id"])
         if fid is None:
@@ -164,18 +141,14 @@ class Compiler:
         binds = self._binds(raw.get("bindings"))
         if not binds:
             return Change("attach", fid, refused="no bindable symbol")
-        # A symbol the feature already owns is refreshed when it reports a
-        # hand-off whose build changed that code, and otherwise left alone: a
-        # binding op citing a hand-off is the evidence that settles it, and a
-        # re-attach of code nobody changed is no evidence.
+        # An owned symbol is refreshed only when a cited build changed it: a citing op settles a
+        # hand-off, and re-attaching unchanged code is no evidence.
         owned = [s for s in binds if getattr(self.store.bindings.get(s), "feature", None) == fid]
         bodies = [self._bind(fid, s) for s in binds if s not in owned]
         bodies += [self._bind(fid, s, K.BIND_REFRESH) for s in owned if self.cites and self._built(s)]
         return Change("attach", fid, bodies=bodies, bound=[s for s in binds if s not in owned])
 
     def _detach(self, raw: dict) -> Change:
-        """Only symbols the feature owns now; anything else is not this
-        feature's to release."""
         fid = self._feature(raw["feature_id"])
         if fid is None:
             return Change("detach", refused=f"unknown feature {raw['feature_id']!r}")
@@ -196,7 +169,6 @@ class Compiler:
                   if s.kind in PROSE or s.kind in SOURCE]
         bodies, ids = block_bodies(specs, after=START)
         fid = ids[0]
-        # The heading goes under its parent; its description follows it.
         bodies[0] = {"kind": K.BLOCK_ADD, "target": {"bid": fid},
                      "payload": {"kind": HEADING, "under": self._feature(raw.get("parent_id")) or START}}
         binds = self._binds(raw.get("bindings"))
@@ -213,8 +185,7 @@ class Compiler:
         if (raw.get("title") or "").strip():
             change.rewrites.append(Rewrite(fid, "text", one_line(raw["title"])))
         body = {b.id: b for b in self.store.body(fid)[1:] if b.kind in PROSE or b.kind in SOURCE}
-        # A new block follows the block the entry before it names; with none
-        # named it goes at the end of the feature's own body.
+        # A new block follows the block the entry before it names, else ends the body.
         last = self.store.body(fid)[-1].id
         for entry in raw.get("blocks") or []:
             bid, text = entry.get("id"), entry.get("text") or ""
@@ -258,10 +229,27 @@ class Compiler:
             return Change("delete_node", refused=f"unknown feature {raw['feature_id']!r}")
         return Change("delete_node", fid, strikes=[b.id for b in self.store.body(fid)], structural=True)
 
-    # ── helpers ────────────────────────────────────────────────────────────
+    def _note(self, raw: dict) -> Change:
+        """A ``scope: note`` comment thread on one block: no hand-off reads it as a request, and it
+        holds no mark, so it changes no word of the prose. The same words noted twice are refused."""
+        fid = self._feature(raw["feature_id"])
+        if fid is None or fid not in self.store.blocks:
+            return Change("note", refused=f"unknown feature {raw['feature_id']!r}")
+        on = {b.id: b for b in self.store.body(fid) if b.layout.flow}.get(raw["id"])
+        if on is None:
+            return Change("note", fid, refused=f"{raw['id']}: not a block of this feature")
+        body = one_line(raw["text"])
+        if any(n["id"] == on.id and n["text"] == body for n in notes(self.store, fid)):
+            return Change("note", fid, refused=f"{raw['id']}: already noted")
+        words = one_line(field_text(on, on.layout.text[0], "live", self.store)) if on.layout.text else ""
+        bid = new_block_id()
+        spec = BlockSpec(COMMENT, id=bid, content={"thread": bid, "anchor": on.id, "anchor_text": words[:120],
+                                                   "scope": "note", "status": "open", "body": body})
+        bodies, _ = block_bodies([spec], after=on.id, keep_ids=True)
+        return Change("note", fid, bodies=bodies)
+
     def _feature(self, ref: str | None) -> str | None:
-        """A feature id from a temporary one this compiler minted, or from a
-        live heading's id; None otherwise."""
+        """A minted temporary id's heading, or a live heading's own id; None otherwise."""
         if ref in self.minted:
             return self.minted[ref]
         b = self.store.blocks.get(ref) if ref else None
@@ -281,11 +269,8 @@ class Compiler:
                 "payload": {"symbol": sym, "fingerprint": fingerprint, "types_hash": types_hash}}
 
     def _built(self, sym: str) -> bool:
-        """Whether the code under an owned ``sym`` changed since the hand-off
-        ``cites``: its hashes now differ from the binding's, or a binding op
-        on it that a build made (``ops.built_code``) has applied since the
-        hand-off (a reflect pass, the daemon's or this agent's, already took
-        the change)."""
+        """Whether owned ``sym`` changed since the hand-off ``cites``: its hashes differ from the
+        binding's, or a reflect pass already took the change (``ops.built_code`` since)."""
         b = self.store.bindings[sym]
         if self.hashes.get(sym, (b.fingerprint, b.types_hash)) != (b.fingerprint, b.types_hash):
             return True
@@ -294,9 +279,7 @@ class Compiler:
                    for o in self.store.ops[since:])
 
     def _rewrite(self, change: Change, block, spec: BlockSpec) -> str | None:
-        """Make ``block`` read as ``spec``. A prose block may change marker
-        (paragraph, bullet, numbered) and keeps its level; a table, diagram or
-        snippet must stay what it is. Returns why it cannot, or None."""
+        """Make ``block`` read as ``spec``, or say why not: prose may change marker, source must keep its kind."""
         if block.kind in SOURCE:
             if spec.kind != block.kind:
                 return f"a {block.kind} cannot become a {spec.kind}"

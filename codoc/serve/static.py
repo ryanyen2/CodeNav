@@ -1,7 +1,5 @@
-"""Where the editor bundle is: the same esbuild output the extension's webview
-loads (``vscode-codoc/dist/webview``: ``app.js``, ``app.css``, ``hub.js``). An
-explicit ``--static-dir`` wins; else ``$CODOC_STATIC_DIR``; else the dev build
-beside this source tree; else a copy packaged as ``codoc/serve/_spa``."""
+"""Where the editor bundle is: ``--static-dir``, else ``$CODOC_STATIC_DIR``, else the dev
+build in ``vscode-codoc/dist/webview``, else a copy packaged as ``codoc/serve/_spa``."""
 from __future__ import annotations
 
 import os

@@ -43,9 +43,7 @@ def test_pending_is_one_request_per_uncovered_handoff_with_its_scope(tmp_path):
 
 
 def test_no_binding_an_open_plan_made_widens_the_agents_scope(tmp_path):
-    """A hub contributor may not attach code (every ``bind.*`` op is refused
-    them), and an agent's attach under its open plan is the plan's until a
-    verdict, so neither puts a file in the scope the agent may edit."""
+    """A plan's binding is the plan's until a verdict, so it puts no file in scope."""
     cd, ws, ho = ready(tmp_path)
     I.submit(cd, "hub-eve", [sub("a1", K.BIND_ATTACH, {"fid": "h1"}, {"symbol": "scripts/release.sh::x"})])
     assert [o.conflict for o in ws.drain_inbox() if o.kind == K.BIND_ATTACH] == ["authority"]
@@ -99,8 +97,7 @@ def test_the_sandbox_is_the_boundary(tmp_path):
     # An empty scope permits nothing: a run the server cannot bound is not run.
     assert not edit_allowed("s.py", None) and not edit_allowed("s.py", ["c.py"])
     assert out_of_scope_changes(["c.py", ".mcp.json"], ["c.py"]) == [".mcp.json"]
-    # The agent's tools send absolute paths inside the worktree; the scope is
-    # repo-relative, so the policy is bound to the worktree it runs in.
+    # The tools send absolute paths; the scope is repo-relative to the worktree.
     policy = realize_tool_policy(["c.py"], consult_allowlist=frozenset(), resolve=lambda h: [], root="/srv/wt")
     assert policy("Edit", {"file_path": "/srv/wt/c.py"}) == (True, "")
     assert policy("Edit", {"file_path": "/srv/wt/other.py"})[0] is False
@@ -108,11 +105,7 @@ def test_the_sandbox_is_the_boundary(tmp_path):
 
 
 def test_a_branch_the_agent_already_built_is_published_not_rebuilt(tmp_path):
-    """The `built:` ledger entry is written after the push and the PR have
-    both been tried, so a hub killed in between leaves the commit on the branch
-    and nothing in the ledger. A branch by the hand-off's name is the record:
-    the next pass resumes at the push and does not delete the agent's work or
-    run the model again."""
+    """A hub killed between the push and the ledger write leaves the commit: resume at the push."""
     cd, ws, ho = ready(tmp_path)
     ws.close()
     branch = branch_name(ho.id)
@@ -140,16 +133,12 @@ def test_a_branch_the_agent_already_built_is_published_not_rebuilt(tmp_path):
     assert runs == [], f"the agent ran again for work already committed: {runs}"
     names = [" ".join(c[:3]) for c in calls]
     assert "git push -u" in names, names
-    # The local branch goes only AFTER the push and the PR: the work is on the
-    # remote by then, which is what `_cleanup` is for.
+    # The local branch goes only after the push and the PR, when the work is on the remote.
     assert names.index("git push -u") < names.index("git branch -D")
 
 
 def test_a_merged_hub_pull_request_settles_its_handoff(tmp_path, monkeypatch):
-    """The worker's commit names the hand-off in a `Codoc-Handoff` trailer. The
-    daemon that sees HEAD move over that commit reflects the merged code citing
-    the hand-off, and the hand-off settles on those binding ops. Real git; only
-    the push and `gh` are faked."""
+    """Real git; only the push and `gh` are faked."""
     import subprocess
     from pathlib import Path
     from codoc.daemon.daemon import Daemon
@@ -192,10 +181,7 @@ def test_a_merged_hub_pull_request_settles_its_handoff(tmp_path, monkeypatch):
 
 
 def test_every_path_taking_tool_stays_inside_the_worktree():
-    """Write is confined to the files the directive names, so an unconfined Read
-    is an exfiltration path with a publisher attached: the agent reads the `gh`
-    token that opens the pull request, writes it into an in-scope file, and the
-    diff carries it to whoever asked for the change."""
+    """Else the agent reads the `gh` token, writes it into an in-scope file, and the PR publishes it."""
     wt = "/srv/repo/.codoc/worktrees/codoc-realize-s-9"
     policy = realize_tool_policy(["c.py"], consult_allowlist=frozenset(), resolve=lambda h: [], root=wt)
     for outside in ("~/.config/gh/hosts.yml", "~/.netrc", "/proc/1/environ", "/etc/passwd",
@@ -203,25 +189,19 @@ def test_every_path_taking_tool_stays_inside_the_worktree():
         assert policy("Read", {"file_path": os.path.expanduser(outside)})[0] is False, outside
     assert policy("Grep", {"pattern": "oauth_token", "path": os.path.expanduser("~")})[0] is False
     assert policy("Glob", {"pattern": "**/hosts.yml", "path": "/"})[0] is False
-    # A Glob takes its target in `pattern` too, and an absolute one lists files
-    # anywhere. `Read` still refuses them, so what leaks is names — which is
-    # not a thing a boundary that refuses the contents should answer.
+    # An absolute Glob `pattern` would list names anywhere.
     assert policy("Glob", {"pattern": os.path.expanduser("~/.ssh/*")})[0] is False
     assert policy("Glob", {"pattern": "/Users/*/.config/gh/*"})[0] is False
     assert policy("Glob", {"pattern": "**/*.py"}) == (True, "")            # relative: the worktree
     # No path named at all: the tool runs from the worktree, which is the boundary.
     assert policy("Grep", {"pattern": "send"}) == (True, "")
-    # The worktree lives under the maintainer's own `.codoc/`, so the denylists
-    # must read the path the scope names, not the absolute one.
+    # The worktree sits under the maintainer's `.codoc/`: denylists read the repo-relative path.
     assert policy("Read", {"file_path": f"{wt}/c.py"}) == (True, "")
     assert policy("Read", {"file_path": f"{wt}/.codoc/config.json"})[0] is False
 
 
 def test_an_unbound_feature_is_not_built_by_the_hub(tmp_path):
-    """A contributor's accepted proposal for a brand-new feature has no
-    bindings, so there is no set of files to confine an agent to. The hub
-    leaves it in the queue for the maintainer rather than granting the run the
-    whole repository."""
+    """With no bindings there are no files to confine the agent to; the maintainer builds it."""
     cd, ws, ho = ready(tmp_path)
     ws.submit([{"kind": K.BLOCK_ADD, "target": {"bid": "h2"}, "payload": {"kind": "heading", "level": 1, "after": "p1"}},
                {"kind": K.TEXT_INSERT, "target": {"bid": "h2", "path": "text"}, "payload": {"after": "START", "text": "Brand new"}}],
@@ -231,10 +211,7 @@ def test_an_unbound_feature_is_not_built_by_the_hub(tmp_path):
 
 
 def test_a_sandbox_that_could_not_run_is_not_a_refusal(tmp_path):
-    """`make_sandboxed_agent` fails safe when the SDK is missing or the hook is
-    unsupported. Reading that as "produced nothing" buried the hand-off in the
-    ledger for ever, so a hub without the SDK silently refused every request it
-    would ever see, with the wrong reason."""
+    """Read as "produced nothing", a hub without the SDK refused every request for ever."""
     cd, ws, ho = ready(tmp_path)
     ws.close()
     out = []
@@ -246,9 +223,7 @@ def test_a_sandbox_that_could_not_run_is_not_a_refusal(tmp_path):
 
 
 def test_the_worker_comes_back_to_an_unanswered_request_before_the_tree_moves(tmp_path, monkeypatch):
-    """docs/serve-deployment.md: "a git or gh failure is not a refusal and is
-    retried". The loop skips a pass when the published head has not moved, so
-    without this the retry waited for somebody else to edit the tree."""
+    """A git or gh failure is retried, though the published head has not moved."""
     from codoc.serve import worker as W
     passes = []
 
@@ -266,9 +241,7 @@ def test_the_worker_comes_back_to_an_unanswered_request_before_the_tree_moves(tm
 
 
 def test_the_live_sdk_run_gates_every_tool_through_a_hook(monkeypatch):
-    """An `allowed_tools` entry naming a whole tool auto-approves that tool
-    before `can_use_tool` runs, so the live run gates every tool through a
-    PreToolUse hook, which runs whatever the allow rules say."""
+    """An `allowed_tools` entry auto-approves its tool before `can_use_tool` runs; a PreToolUse hook does not."""
     from codoc.serve import realize_agent as R
     captured = {}
 
@@ -291,8 +264,7 @@ def test_the_live_sdk_run_gates_every_tool_through_a_hook(monkeypatch):
     out = asyncio.run(hook({"tool_name": "Read", "tool_input": {"file_path": "/etc/passwd"}}, None, None))
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert "Bash" in (opts.disallowed_tools or [])
-    # …and the SDK itself agrees the callback would have been shadowed, which is
-    # why the hook and not the callback is the boundary.
+    # …and the SDK itself warns the callback would have been shadowed.
     from claude_agent_sdk.types import _get_can_use_tool_shadowed_warning as shadowed
     assert shadowed(opts.permission_mode, list(opts.allowed_tools)) is not None
 
@@ -303,9 +275,6 @@ def test_every_github_credential_is_scrubbed_from_the_agents_environment():
 
 
 def test_a_grep_pattern_is_a_regex_and_a_glob_pattern_is_a_path():
-    """`Grep`'s `pattern` is a regex and is not checked as a path, so a search
-    for `/api/message` is allowed. `Glob`'s `pattern` is a path, so one that
-    climbs out with `..` or names another home directory is refused."""
     wt = "/srv/repo/.codoc/worktrees/codoc-realize-s-9"
     policy = realize_tool_policy(["c.py"], consult_allowlist=frozenset(), resolve=lambda h: [], root=wt)
     assert policy("Grep", {"pattern": "/api/message"}) == (True, "")
@@ -318,9 +287,7 @@ def test_a_grep_pattern_is_a_regex_and_a_glob_pattern_is_a_path():
 
 
 def test_a_ledger_that_does_not_parse_is_kept_before_a_new_one_is_written(tmp_path):
-    """The ledger says which hand-offs already have pull requests. One that
-    does not parse is moved aside, not written over, so what it held can be
-    recovered by hand."""
+    """Moved aside, not written over, so what it held can be recovered by hand."""
     from codoc.serve.worker import record_pr
     cd = tmp_path / ".codoc"
     (cd / "cache").mkdir(parents=True)
@@ -332,9 +299,7 @@ def test_a_ledger_that_does_not_parse_is_kept_before_a_new_one_is_written(tmp_pa
 
 
 def test_the_hub_agent_reads_a_contributors_comment_as_a_suggestion(tmp_path):
-    """The hub's sandboxed agent never sees realize.txt's queue, so its prompt
-    carries the template's "Reading a hand-off" legend itself: without it a
-    contributor's comment would reach the agent as a plain instruction."""
+    """Without realize.txt's legend a contributor's comment would reach the agent as an instruction."""
     from codoc.calculus.ids import START
     from codoc.llm.prompt import load_prompt
     from codoc.serve.realize_agent import build_directive_prompt

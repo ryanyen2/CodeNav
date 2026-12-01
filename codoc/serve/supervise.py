@@ -1,12 +1,5 @@
-"""Single-owner supervision: the hub owns the repo's daemon.
-
-A hub owns the checkout while it holds an exclusive ``flock`` on
-``.codoc/serve.lock``, from ``start`` to ``stop``. The OS drops the lock
-however the process ends, so a file left by a crashed hub, or naming a pid
-another program has since been given, claims nothing; the file is never
-removed, for the reason ``daemon/pidfile.py`` gives for watch.pid. Two racing
-hubs never both spawn a daemon. The daemon is spawned only when none is running.
-"""
+"""The hub owns the checkout while it holds a ``flock`` on ``.codoc/serve.lock``, and spawns
+the daemon only when none runs. The file is never removed, as ``daemon/pidfile.py`` says."""
 from __future__ import annotations
 
 import os

@@ -1,21 +1,5 @@
-"""Starting a realize pass: ``codoc realize`` and ``codoc watch --auto-realize``.
-
-A hand-off waits in ``.codoc/realize.md`` until an agent builds it. A person's
-own Claude Code session does that with ``/codoc:realize``. ``codoc realize``
-starts a pass in the foreground, and with ``--auto-realize`` the daemon starts
-one when a hand-off is queued that no pass has been started for and no session
-is live, so a plan accepted with nobody at the keyboard still lands code
-(:func:`auto_realizer`).
-
-Both go through :func:`start_realize`. Two engines: the Claude Agent SDK
-runner (:mod:`codoc.claude.sdk_realize`, chosen by ``auto`` when it is
-installed: it prints one line per action and keeps the agent epoch open in
-``activity.json`` while it works) and ``claude -p "/codoc:realize"``, which
-this module runs as ``python -m codoc.claude.autorealize <root> <permission mode>``
-(:func:`run_cli`). Either way the agent uses the MCP server and commands the
-repository already has installed, and the pass ends with one line saying how
-it ended, how long it took and what it cost (:func:`summary`).
-"""
+"""Starting a realize pass for ``codoc realize`` and ``codoc watch --auto-realize``, through
+the Agent SDK or ``claude -p`` (docs/architecture.md, 2. The coding agent, Realize engines)."""
 from __future__ import annotations
 
 import json
@@ -28,24 +12,19 @@ import uuid
 from pathlib import Path
 
 from codoc.claude.hook import queued_ids
-from codoc.workspace.epoch import epoch_alive
 from codoc.daemon.publish import REALIZE_OWNER_ENV, realizing_is_fresh, write_realizing
+from codoc.workspace.epoch import epoch_alive
 from codoc.workspace.layout import CODOC_DIR, atomic_write
 
-# After a failed pass the next waits this long from when it ended, doubled for
-# each failure in a row, up to an hour.
-FAILED_BACKOFF_S = 60.0
-# A hand-off that this many passes in a row failed on is left alone until the
-# daemon restarts: a pass that fails after spending (an error result, the turn
-# limit) spends again.
+FAILED_BACKOFF_S = 60.0                  # doubled per failed pass in a row, up to an hour
+# Then left until the daemon restarts: a pass that fails after spending spends again.
 MAX_FAILED_PASSES = 3
-# Where a pass's child records when it ended: the daemon may notice the exit
-# long after it happened, and the back-off counts from the exit.
+# The daemon may notice an exit long after it happened; the back-off counts from the exit.
 PASS_ENDED = "cache/realize-ended.json"
 
 
 class EngineMissing(RuntimeError):
-    """The engine asked for is not installed. The message says what to install."""
+    """The engine asked for is not installed; the message says what to install."""
 
 
 def find_claude() -> str | None:
@@ -55,15 +34,10 @@ def find_claude() -> str | None:
 
 def start_realize(root_dir: str, codoc_dir: str, *, engine: str = "auto", permission_mode: str = "acceptEdits",
                   detail: str) -> subprocess.Popen:
-    """Start a realize pass in ``root_dir`` and return its process.
+    """Start a realize pass in ``root_dir`` holding the realizing lease, and return its process.
 
-    ``sdk`` runs ``python -m codoc.claude.sdk_realize``; ``cli`` runs
-    :func:`run_cli`; ``auto`` takes the SDK when it is importable. The pass
-    takes the realizing lease with ``detail`` and the child's pid, so the lease
-    holds while the child lives, and is named its owner in the child's
-    environment, so its own agent does not read the lease as another pass's and
-    stand down. Raises :class:`EngineMissing` when the engine is not
-    installed."""
+    The child's pid keeps the lease, and the child is named its owner so its own agent
+    does not stand down. Raises :class:`EngineMissing`."""
     from codoc.claude.sdk_realize import resolve_engine, sdk_available
 
     if resolve_engine(engine) == "sdk":
@@ -84,16 +58,14 @@ def start_realize(root_dir: str, codoc_dir: str, *, engine: str = "auto", permis
 
 
 def summary(ok: bool, seconds: float, cost: float | None, detail: str = "") -> str:
-    """The last line a realize pass prints: how it ended, what it did or why it
-    failed, how long it took and what it cost."""
+    """The last line a realize pass prints: outcome, detail, time and cost."""
     parts = ["✓ done" if ok else "✗ failed", *([detail] if detail else []), f"{int(seconds)}s",
              f"${cost:.2f}" if isinstance(cost, (int, float)) else "cost unknown"]
     return "  " + " · ".join(parts)
 
 
 def run_cli(root_dir: str, permission_mode: str, *, printer=print) -> int:
-    """``claude -p "/codoc:realize"`` in ``root_dir``, then the agent's last
-    message and the :func:`summary`, the cost read from the JSON result."""
+    """``claude -p "/codoc:realize"`` in ``root_dir``, then the agent's last message and the :func:`summary`."""
     claude = find_claude()
     if claude is None:
         printer("the `claude` CLI is not on PATH")
@@ -113,8 +85,7 @@ def run_cli(root_dir: str, permission_mode: str, *, printer=print) -> int:
 
 
 def record_end(codoc_dir: str | Path, code: int) -> int:
-    """Record, as the pass's child exits, its pid, its exit code and the wall
-    time; returns ``code``. Both engines' entry points call it."""
+    """Record the exiting pass's pid, exit code and wall time; returns ``code``."""
     try:
         atomic_write(Path(codoc_dir) / PASS_ENDED, json.dumps({"pid": os.getpid(), "code": code, "at": time.time()}))
     except OSError:  # the daemon then counts the back-off from the pass's start
@@ -132,24 +103,11 @@ def _ended(codoc_dir: str, pid: int) -> float | None:
 
 
 def auto_realizer(root_dir: str, codoc_dir: str, *, clock=time.time, printer=print):
-    """A callable for ``Daemon(after_batch=…)``. After each batch it starts a
-    pass when ``realize.md`` holds a hand-off no finished pass was started for,
-    the pass this started last has ended, no other pass holds a fresh
-    realizing lease and no agent session is live.
+    """A ``Daemon(after_batch=…)`` callable that starts a pass for hand-offs no finished pass was started for.
 
-    A pass costs a model session. One that ends with work still queued (a
-    hand-off the agent could not satisfy, a build that moved no bound symbol)
-    is not started again for the same hand-offs: running it again would change
-    nothing, and its own Stop hook wakes the daemon the moment it ends. A pass
-    that failed (a nonzero exit, such as no login or a rate limit) leaves its
-    hand-offs to be tried again :data:`FAILED_BACKOFF_S` after it ended, doubled
-    for each failed pass in a row. A failed pass counts against each hand-off
-    it was started for, and a hand-off that :data:`MAX_FAILED_PASSES` passes in
-    a row failed on is counted as tried, which ``printer`` says once; a
-    hand-off queued later starts a pass of its own, and a daemon restart forgets
-    the counts. The daemon's periodic tick runs this between file events, so
-    the retry does not wait for one. ``clock`` is wall time, as the child
-    records it."""
+    It waits for its last pass, another pass's lease and a live agent session. A pass
+    that ended with work still queued is not rerun for the same hand-offs (it would
+    change nothing); a failed one backs off. ``clock`` is wall time, as the child records it."""
     proc: subprocess.Popen | None = None
     tried: set[str] = set()           # hand-offs a pass that finished was started with, or given up on
     failed: dict[str, int] = {}       # hand-off -> passes in a row that failed on it

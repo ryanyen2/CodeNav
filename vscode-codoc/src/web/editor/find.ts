@@ -1,22 +1,16 @@
-/**
- * find.ts: Find and Replace over the document.
- *
- * Matching is over each textblock's text; matches never cross a block. A
- * replacement is an ordinary `insertText` transaction, so the recorder turns it
- * into a delete of the matched identities and an insert by the person: nothing
- * here knows about ops. Highlights are decorations from a small plugin.
- */
+// Find and Replace. Matches stay inside one textblock; a replacement is an ordinary
+// `insertText`, so the recorder sends it as typing.
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 
-export interface Match { from: number; to: number }
+interface Match { from: number; to: number }
 
 const findKey = new PluginKey<FindState>('codoc-find');
 
 interface FindState { query: string; current: number; matches: Match[] }
 
-/** Every case-insensitive occurrence of `query` inside single textblocks. */
+/** Every case-insensitive occurrence of `query` inside one textblock. */
 export function findMatches(doc: PMNode, query: string): Match[] {
     const out: Match[] = [];
     if (!query) return out;
@@ -56,7 +50,6 @@ export function findPlugin(): Plugin<FindState> {
     });
 }
 
-/** The widget: one input, a count, prev/next, and (when asked) a replace row. */
 export class FindWidget {
     readonly el: HTMLElement;
     private readonly input: HTMLInputElement;
@@ -84,7 +77,7 @@ export class FindWidget {
             if (ev.key === 'Escape') { ev.preventDefault(); this.close(); }
             else if (ev.key === 'Enter') { ev.preventDefault(); ev.target === this.repl ? this.replace(false) : this.step(ev.shiftKey ? -1 : 1); }
         });
-        parent.append(this.el);
+        parent.prepend(this.el);
     }
 
     open(replace: boolean): void {

@@ -1,9 +1,4 @@
-"""The agent's own write surface (`codoc/mcp/tools.py`).
-
-An agent reaches the tree through the MCP tools and nothing else, so what the
-tools promise — "small repairs land, rewrites and repairs on a feature with
-pending intent become a plan" — has to be what the tree does.
-"""
+"""The agent's write surface (`codoc/mcp/tools.py`): what the tools promise is what the tree does."""
 import pytest
 
 from codoc.calculus import ops as K
@@ -27,8 +22,7 @@ def workspace(tmp_path):
 
 
 def test_an_agents_rewrite_of_a_queued_feature_is_a_plan(tmp_path):
-    """While a feature is queued the document wins, whatever the size of the
-    repair: an agent's rewrite through the tool is a plan, as the loop's is."""
+    """While a feature is queued the document wins, whatever the size of the repair."""
     cd, ws = workspace(tmp_path)
     handoff(ws, "h1", actor=H, asked="retry twice")
     assert phase(ws.store, "h1") == "queued"
@@ -47,8 +41,6 @@ def test_an_agents_rewrite_of_a_queued_feature_is_a_plan(tmp_path):
 
 
 def test_an_agents_amend_does_not_drop_a_mark_the_person_placed(tmp_path):
-    """A rewriter may not drop a mark a person placed. An agent's amend
-    through the tool is held to it, as the loop and a translator are."""
     cd, ws = workspace(tmp_path)
     r = refs(ws, "p1")
     ws.submit([{"kind": K.TEXT_MARK, "target": {"bid": "p1", "path": "text"},
@@ -62,8 +54,7 @@ def test_an_agents_amend_does_not_drop_a_mark_the_person_placed(tmp_path):
 
 
 def test_a_small_repair_to_the_machines_own_prose_still_lands(tmp_path):
-    """The gate is a gate, not a wall: the tool's contract is that small
-    repairs land."""
+    """The gate is a gate, not a wall."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed(ws, actor="loop")
@@ -78,8 +69,7 @@ def test_a_small_repair_to_the_machines_own_prose_still_lands(tmp_path):
 
 
 def test_one_amend_over_two_paragraphs_is_one_proposal(tmp_path):
-    """One amend is one plan: every block it repairs rides under the same
-    plan id, so one repair gets one verdict, not one per paragraph."""
+    """One repair, one verdict: every block it repairs rides under one plan id."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed(ws)
@@ -102,10 +92,7 @@ def test_one_amend_over_two_paragraphs_is_one_proposal(tmp_path):
 
 
 def test_a_repair_never_rides_in_the_agents_open_proposal_to_delete(tmp_path):
-    """The applier reuses an open `edit` plan of the actor on the same block,
-    never a `delete` plan. A repair an agent makes after proposing to retire a
-    feature is therefore its own proposal, and the verdict on the deletion does
-    not decide it."""
+    """The applier reuses the actor's open `edit` plan, never a `delete` plan."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed(ws)
@@ -126,9 +113,7 @@ def test_a_repair_never_rides_in_the_agents_open_proposal_to_delete(tmp_path):
 
 
 def test_the_tools_do_not_offer_a_proposal_nobody_can_answer(tmp_path):
-    """A plan whose target block is dead is not offered (`derive.offered_plans`),
-    and `read_tree` and `read_status` count the plans the editor draws, so the
-    agent never reads a proposal the person cannot answer."""
+    """A plan on a dead target is not offered, nor counted (`derive.offered_plans`)."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed(ws)
@@ -157,9 +142,7 @@ def test_the_tools_do_not_offer_a_proposal_nobody_can_answer(tmp_path):
 
 
 def test_accepting_a_proposal_builds_but_accepting_a_reflection_does_not(tmp_path):
-    """A `codoc_propose` plan comes before the code, so accepting it hands off
-    the feature it adds. A `codoc_reflect` plan describes code the agent
-    already wrote, so accepting it takes the words and queues nothing."""
+    """A propose plan precedes the code, so accepting hands off; a reflect plan describes written code."""
     cd, ws = workspace(tmp_path)
     ws.close()
     try:
@@ -176,9 +159,7 @@ def test_accepting_a_proposal_builds_but_accepting_a_reflection_does_not(tmp_pat
 
 
 def test_a_proposal_that_writes_nothing_says_so_and_leaves_no_plan(tmp_path):
-    """A second rewording of a paragraph that holds the first proposal's words
-    is refused. The call reports it, and the empty plan is taken back, so the
-    person is not asked to accept (and build) nothing."""
+    """A refused rewording is reported and its empty plan taken back, so nobody is asked to accept nothing."""
     cd, ws = workspace(tmp_path)
     ws.close()
     try:
@@ -198,8 +179,6 @@ def test_a_proposal_that_writes_nothing_says_so_and_leaves_no_plan(tmp_path):
 
 
 def test_a_refused_part_does_not_hide_the_plans_that_were_written(tmp_path):
-    """A refused rewording beside a removal: the call is ok, names the delete
-    plan it opened (a delete plan needs no struck words), and reports the refusal."""
     cd, ws = workspace(tmp_path)
     ws.submit([{"kind": K.BLOCK_ADD, "target": {"bid": "h2"}, "payload": {"kind": "heading", "level": 1, "after": "p1"}},
                {"kind": K.TEXT_INSERT, "target": {"bid": "h2", "path": "text"}, "payload": {"after": START, "text": "Old"}}],
@@ -218,8 +197,6 @@ def test_a_refused_part_does_not_hide_the_plans_that_were_written(tmp_path):
 
 
 def test_a_feature_is_proposed_for_removal_once(tmp_path):
-    """Two `delete_node` of one feature in one call open one delete plan, and
-    a later call adds none while that plan is open."""
     cd, ws = workspace(tmp_path)
     ws.close()
     try:
@@ -233,10 +210,7 @@ def test_a_feature_is_proposed_for_removal_once(tmp_path):
 
 
 def test_codoc_agent_names_the_actor_and_its_citing_attach_settles_the_handoff(tmp_path, monkeypatch):
-    """Cursor or Codex run this MCP server with CODOC_AGENT set and run no
-    Claude Code hooks, so no agent epoch ever closes. Their attach that cites
-    the hand-off is the evidence, and the applier settles on it, here with no
-    daemon running."""
+    """Cursor or Codex run no Claude Code hooks, so the citing attach settles the hand-off, here with no daemon."""
     from codoc.calculus.derive import queued
     cd, ws = workspace(tmp_path)
     ho = handoff(ws, "h1", actor=H)
@@ -256,8 +230,7 @@ def test_codoc_agent_names_the_actor_and_its_citing_attach_settles_the_handoff(t
 
 
 def test_the_queues_d_id_settles_the_handoff(tmp_path, monkeypatch):
-    """realize.md shows a hand-off as ⟨d:<op id>⟩ and the agent is told to pass
-    that id as caused_by; it must cite the hand-off the same as the bare id."""
+    """realize.md shows ⟨d:<op id>⟩; citing `d:<id>` must equal citing the bare id."""
     from codoc.calculus.derive import queued
     cd, ws = workspace(tmp_path)
     ho = handoff(ws, "h1", actor=H)
@@ -273,8 +246,6 @@ def test_the_queues_d_id_settles_the_handoff(tmp_path, monkeypatch):
 
 
 def test_only_a_call_whose_ops_landed_cites_its_handoff(tmp_path, monkeypatch):
-    """The Stop hook asks about each queued item no call of the turn cited. A
-    call that errored reported nothing, so it cites nothing."""
     from codoc.workspace.epoch import read_activity, write_activity
     cd, ws = workspace(tmp_path)
     ho = handoff(ws, "h1", actor=H)
@@ -296,9 +267,7 @@ def test_only_a_call_whose_ops_landed_cites_its_handoff(tmp_path, monkeypatch):
 
 
 def test_status_lists_an_item_reported_this_turn_as_settling_when_the_turn_ends(tmp_path, monkeypatch):
-    """A hand-off settles when the agent's turn ends, not when its citing
-    reflect lands. Until then the agent's status lists the item as reported,
-    and the lease its own progress calls hold does not read as another pass."""
+    """Reported until the turn ends; the agent's own progress lease does not read as another pass."""
     from codoc.workspace.epoch import write_activity
     from codoc.daemon.publish import REALIZE_OWNER_ENV
     monkeypatch.setenv(REALIZE_OWNER_ENV, "")
@@ -324,12 +293,7 @@ def test_status_lists_an_item_reported_this_turn_as_settling_when_the_turn_ends(
 
 
 def test_an_attach_settles_a_handoff_only_on_code_the_build_changed(tmp_path, monkeypatch):
-    """With no daemon and no epoch (Cursor, Codex), the agent's attach is the
-    only evidence a hand-off was built. It is read off the code on disk: a
-    symbol the files do not define is refused, a re-attach of code nobody
-    changed writes nothing, and a re-attach of code the build changed writes a
-    `bind.refresh` that settles the hand-off, even when a reflect pass took the
-    change first."""
+    """Read off the code on disk: undefined is refused, unchanged writes nothing, changed writes a settling refresh."""
     from codoc.calculus import ops as K
     from codoc.calculus.derive import queued
     from codoc.index.app import code_on_disk
@@ -367,8 +331,7 @@ def test_an_attach_settles_a_handoff_only_on_code_the_build_changed(tmp_path, mo
 
 
 def test_new_code_a_daemonless_turn_wrote_binds_and_settles_when_the_turn_ends(tmp_path):
-    """No daemon, so no pass indexes what the turn wrote: the attach reads the
-    new function off the disk, and the process the Stop hook starts settles."""
+    """No pass indexed the turn's code: the attach reads it off the disk."""
     from codoc.calculus.derive import queued
     from codoc.workspace.epoch import close_epoch, write_activity
     cd, ws = workspace(tmp_path)
@@ -389,8 +352,7 @@ def test_new_code_a_daemonless_turn_wrote_binds_and_settles_when_the_turn_ends(t
 
 
 def _owned_as_indexed(tmp_path, raw: bytes):
-    """A workspace whose `h1` owns `c.py::send`, bound with the hashes the
-    index gives `raw` (it reads through `file_chunks`), and a hand-off of it."""
+    """A workspace whose `h1` owns `c.py::send` hashed as the index hashes `raw`, and a hand-off of it."""
     from codoc.calculus import ops as K
     from codoc.index.app import file_chunks
     (tmp_path / "c.py").write_bytes(raw)
@@ -413,9 +375,7 @@ def _owned_as_indexed(tmp_path, raw: bytes):
     "def send():\n    return 1\n".encode("utf-16"),
 ], ids=["crlf", "latin-1 byte", "utf-16 bom"])
 def test_the_evidence_is_read_as_the_index_reads_the_file(tmp_path, raw):
-    """CRLF line endings, a byte that is not UTF-8, a UTF-16 file: an attach
-    reads the code the way the index does, so a re-attach of code nobody
-    changed writes nothing, and a function the build added binds."""
+    """CRLF, a non-UTF-8 byte, UTF-16: unchanged code writes nothing and an added function binds."""
     from codoc.calculus.derive import queued
     cd, ho = _owned_as_indexed(tmp_path, raw)
     try:
@@ -435,10 +395,7 @@ def test_the_evidence_is_read_as_the_index_reads_the_file(tmp_path, raw):
 
 
 def test_a_binding_is_keyed_by_the_file_as_the_index_names_it(tmp_path):
-    """An agent may name a file absolutely, with `./`, or through `..`: the
-    binding lands under the key a reflect pass would produce, so it neither
-    doubles a binding the feature has nor hides from the pass. A file outside
-    the repository is refused."""
+    """Absolute, `./` or `..` paths land under the key a reflect pass would produce; outside the repo is refused."""
     cd, ho = _owned_as_indexed(tmp_path, b"def send():\n    return 1\n\n\ndef retry():\n    return send()\n")
     root = str(tmp_path)
 
@@ -457,10 +414,7 @@ def test_a_binding_is_keyed_by_the_file_as_the_index_names_it(tmp_path):
 
 
 def test_a_binding_names_a_file_as_the_index_walk_does(tmp_path):
-    """The index's walk names a linked file by its link and does not enter a
-    linked directory. A binding's file is put the same way, lexically and never
-    through a symlink, so an agent can name every key the index holds and only
-    those."""
+    """A linked file by its link, nothing in a linked directory: lexically, never through a symlink."""
     import json
     import os
     import subprocess
@@ -487,11 +441,7 @@ def test_a_binding_names_a_file_as_the_index_walk_does(tmp_path):
 
 
 def test_a_binding_may_reach_the_repository_by_another_path(tmp_path):
-    """The MCP server's root is resolved, while an agent reports paths the way
-    its working directory shows them: through a symlinked parent (VS Code opens
-    the folder as the person named it), or climbing out of the repository and
-    back in. Both name the same file; only a path no ancestor of which is the
-    repository is refused."""
+    """Through a symlinked parent, or out of the repo and back in; refused only when no ancestor is the repo."""
     import os
     from codoc.index.app import canonical_file
     real = tmp_path.resolve() / "real" / "repo"
@@ -504,10 +454,7 @@ def test_a_binding_may_reach_the_repository_by_another_path(tmp_path):
 
 
 def test_a_binding_may_name_a_file_through_an_outside_link_into_a_subdirectory(tmp_path):
-    """`outside/src -> repo/src`: no ancestor of the path is the repository, so
-    the file is named by its real path below it, the key the index's walk gives
-    it. A link into a directory the walk leaves out (`vendor/`) names no key,
-    and is refused as outside the repository."""
+    """`outside/src -> repo/src` names the file by its real path; a link into an excluded directory is refused."""
     import os
     repo = tmp_path.resolve() / "repo"
     (tmp_path / "outside").mkdir()
@@ -533,9 +480,7 @@ def test_a_binding_may_name_a_file_through_an_outside_link_into_a_subdirectory(t
 
 
 def test_a_plan_reports_no_build_so_it_refreshes_nothing(tmp_path):
-    """`codoc_propose` describes code not yet written: an owned symbol whose
-    code changed is not refreshed under its plan, which would conflict
-    `not_plannable`."""
+    """Refreshing under a plan would conflict `not_plannable`."""
     cd, ho = _owned_as_indexed(tmp_path, b"def send():\n    return 1\n")
     (tmp_path / "c.py").write_bytes(b"def send():\n    return 2\n")
     try:
@@ -547,10 +492,7 @@ def test_a_plan_reports_no_build_so_it_refreshes_nothing(tmp_path):
 
 
 def test_context_for_a_feature_is_its_range_and_the_features_one_call_away(tmp_path):
-    """An agent about to build a feature reads it, the features under it, and
-    each feature owning a symbol their code calls or that calls their code
-    (a caller breaks when the build changes a signature). A feature that only
-    shares a file with it is not part of that."""
+    """A caller breaks when the build changes a signature; a feature only sharing a file is not context."""
     from codoc.index.graph import Graph
     from codoc.workspace.layout import GRAPH_CACHE
     cd, ws = workspace(tmp_path)
@@ -590,11 +532,7 @@ def test_the_agent_is_claude_code_unless_codoc_agent_names_another(monkeypatch):
 
 
 def test_an_unbindable_symbol_is_refused_with_the_reason(tmp_path):
-    """A symbol the index's walk leaves out is defined but cannot be bound, and
-    the refusal says why: under an excluded directory (tests/ by default),
-    under a symlinked directory the walk does not enter, in an excluded file,
-    or in a file too large to index. A symbol no file defines is refused as
-    undefined."""
+    """Excluded directory, symlinked directory, excluded file, too large, or undefined: each says why."""
     cd, ws = workspace(tmp_path)
     ws.close()
     (tmp_path / "c.py").write_text("def send():\n    return 1\n")

@@ -1,42 +1,16 @@
-"""The sandbox policy for a realize run the hub starts.
+"""The sandbox policy for a realize run the hub starts, as pure functions. The run uses the
+maintainer's keys, so its tools and files are enforced in code, not asked for in the prompt.
 
-A realization a remote contributor asked for runs with the maintainer's keys on a
-git worktree, so the files and tools it may use are enforced by code, not asked
-for in the prompt. This module is that policy, as pure functions:
-
-  • ``ALLOWED_TOOLS``: a small set; Bash (arbitrary shell) is excluded.
-  • ``edit_allowed``: an Edit/Write target must be inside the directive's
-    ``Edit only:`` scope and outside the denylist (.github/, .claude/, .codoc/,
-    .mcp.json, the package manifest/lockfiles), the paths a malicious suggestion
-    would use to persist (workflow injection, hook/MCP registration, dependency
-    confusion) past PR review.
-  • ``under_root``: every path a tool names stays inside the worktree: a
-    ``file_path`` or ``path``, and a ``Glob``'s ``pattern``, which is a path
-    too (a ``Grep``'s is a regex and is not). A Read of ``~/.config/gh/hosts.yml`` is one hop
-    from the token that opens the PR, and Write is confined to files the
-    directive already names, so an unconfined Read is an exfiltration path with
-    a publisher attached.
-  • ``is_secret_path``: a Read, Grep or Glob target inside the worktree that
-    still looks like a secret (.env, *.key, a token cache) is refused, so the
-    repo's own secrets can't be exfiltrated into a PR either. A Grep or Glob
-    that names no path searches the worktree, which is the repository the agent
-    is here to change.
-  • ``can_use_tool``: the decision itself; ``out_of_scope_changes`` is the
-    post-run gate that fails PR creation when the agent wrote outside scope.
-
-``realize_agent._run_sandboxed_sdk`` installs it as the SDK's PreToolUse hook,
-not as ``can_use_tool``: an
-``allowed_tools`` entry naming a whole tool auto-approves it before the
-permission callback runs, so listing the tools this module guards is what would
-stop it from ever being asked about them.
-"""
+No Bash. Every path a tool names stays inside the worktree (a Read of ``~/.config/gh/hosts.yml``
+is one hop from the token that opens the PR). Reads refuse secret-looking paths. Edits go
+only to the directive's bound files and never to the denylist, the paths a malicious
+suggestion would use to persist past review (CI, hook and MCP registration, manifests)."""
 from __future__ import annotations
 
 import fnmatch
 import os
 
-# Read/Edit/Write/Glob/Grep only; no Bash. WebFetch is allowed only through the
-# Consult gate (``consult.py``), wired separately.
+# No Bash. WebFetch is allowed only through the Consult gate (``realize_agent``).
 ALLOWED_TOOLS = ("Read", "Edit", "Write", "Glob", "Grep")
 
 _DENY_EDIT_DIRS = (".github", ".claude", ".codoc")
@@ -44,25 +18,19 @@ _DENY_EDIT_FILES = frozenset({
     ".mcp.json", "pyproject.toml", "setup.py", "setup.cfg",
     "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
     "poetry.lock", "uv.lock", "Cargo.lock", "Gemfile.lock",
-    # Files that run on someone else's machine after review, or decide what
-    # the build installs: the same reason as the manifests above.
+    # Run on someone else's machine after review, or decide what the build installs.
     "conftest.py", "noxfile.py", "tox.ini", "Makefile", "Dockerfile",
     ".pre-commit-config.yaml", ".gitlab-ci.yml", ".gitmodules", ".gitattributes",
     ".npmrc", ".yarnrc", ".yarnrc.yml", "requirements.txt", "requirements-dev.txt",
 })
 
-# Names secrets actually have, not words that appear in a source file's name:
-# a substring test would refuse `tokenizer.py` and `auth/password_reset.py`,
-# and a feature bound to a file named after what it implements could then
-# never be built or even read. Confinement to the worktree (``under_root``) is
-# what keeps the machine's own credentials out of reach; this list is for the
-# repo's own.
+# Names secrets have, not substrings (`tokenizer.py` must stay readable). This list is for
+# the repo's own secrets; ``under_root`` keeps the machine's out of reach.
 _SECRET_GLOBS = (".env", ".env.*", "*.pem", "*.key", "*.keystore", "id_rsa", "id_ed25519",
                  "hosts.yml", ".netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd",
                  "credentials", "credentials.*", "secrets", "secrets.*", "*.secrets",
                  "token", "token.*", "*.token", "*.jks", "*.p12", "service-account*.json")
-# `.codoc` (the control directory, with its dot) holds the token caches, so the agent
-# never reads it. `codoc` without the dot is a source package the agent may edit.
+# `.codoc` holds the token caches; `codoc` without the dot is source the agent may edit.
 _SECRET_DIRS = (".codoc",)
 
 
@@ -71,8 +39,7 @@ def _segments(path: str) -> list[str]:
 
 
 def _posix(path: str, root: str | None = None) -> str:
-    """A path as the scope names it: repo-relative. The agent's tools send
-    absolute paths inside the worktree, so ``root`` is stripped first."""
+    """Repo-relative, as the scope names it; the agent's tools send absolute paths, so ``root`` is stripped."""
     segs = _segments(path)
     if root:
         r = _segments(root)
@@ -82,17 +49,13 @@ def _posix(path: str, root: str | None = None) -> str:
 
 
 def _static_prefix(pattern: str) -> str:
-    """The part of a glob before its first wildcard: the deepest directory it
-    is certainly rooted at. ``/Users/*/.ssh/*`` is a question about ``/Users``;
-    ``../../etc/*`` is one about ``../../etc``, which `under_root` resolves."""
+    """The directory a glob is certainly rooted at: ``/Users/*/.ssh/*`` asks about ``/Users``."""
     head = pattern.split("*")[0].split("?")[0].split("[")[0]
     return head if head.endswith("/") else head.rsplit("/", 1)[0] + "/"
 
 
 def under_root(path: str, root: str | None) -> bool:
-    """Whether ``path`` resolves inside ``root``. Symlinks are followed first,
-    so a link planted in the worktree does not lead out of it. Without a root
-    there is no boundary to be inside, and nothing is."""
+    """Whether ``path`` resolves inside ``root``, symlinks followed; nothing is inside no root."""
     if not root or not path:
         return False
     try:
@@ -104,10 +67,7 @@ def under_root(path: str, root: str | None) -> bool:
 
 
 def is_secret_path(path: str, root: str | None = None) -> bool:
-    """True if ``path`` looks like a secret the agent must not read. Read
-    repo-relative: the worktree lives under the maintainer's own ``.codoc/``, so
-    the absolute path is inside a secret directory by construction and it is the
-    worktree's *own* ``.codoc/`` that must stay denied."""
+    """Whether ``path`` looks like a secret. Repo-relative: the worktree itself sits under ``.codoc/``."""
     segs = _segments(_posix(path, root))
     base = segs[-1].lower() if segs else ""
     if any(fnmatch.fnmatch(base, g) for g in _SECRET_GLOBS):
@@ -116,7 +76,7 @@ def is_secret_path(path: str, root: str | None = None) -> bool:
 
 
 def is_denied_edit(path: str, root: str | None = None) -> bool:
-    """True if ``path`` is in the never-edit denylist (CI/settings/manifest/secrets)."""
+    """Whether ``path`` is never editable: CI, settings, manifests, secrets."""
     segs = _segments(_posix(path, root))
     base = segs[-1] if segs else ""
     if base in _DENY_EDIT_FILES:
@@ -127,19 +87,14 @@ def is_denied_edit(path: str, root: str | None = None) -> bool:
 
 
 def edit_allowed(path: str, scope: list[str] | None = None, root: str | None = None) -> bool:
-    """Whether the agent may Edit/Write ``path`` (absolute inside ``root``, or
-    repo-relative). Always denied if denylisted; a directive's ``scope`` is the
-    files its feature is bound to, and the path must be one of them. An empty
-    scope permits nothing: a run the server cannot bound is not run at all
-    (``worker.pending`` never queues one)."""
+    """Whether the agent may Edit/Write ``path``: not denied, and one of ``scope``, the feature's bound files."""
     if is_denied_edit(path, root):
         return False
     return _posix(path, root) in {_posix(s) for s in (scope or ())}
 
 
 def out_of_scope_changes(changed: list[str], scope: list[str] | None = None, root: str | None = None) -> list[str]:
-    """Post-run gate: the changed files that fall outside what was permitted. A
-    non-empty result fails PR creation."""
+    """Post-run gate: changed files outside what was permitted; any fails the PR."""
     return [c for c in changed if not edit_allowed(c, scope, root)]
 
 
@@ -150,27 +105,17 @@ def can_use_tool(tool_name: str, tool_input: dict | None, *,
         return False, f"tool '{tool_name}' is not permitted for remote-originated realization"
     target = ""
     if tool_input:
-        # A Glob takes its target in `pattern` too, and a pattern that names a
-        # place (absolute, or climbing out with `..`) lists files anywhere.
-        # `Read` still refuses them, so what leaks is names, and a boundary that
-        # answers "no" to the contents has no business answering "yes" to the
-        # listing. Only the static prefix is a path; the glob part is not. A
-        # Grep's `pattern` is a regex and names no place: reading it
-        # as a path refused an agent searching for `/api/message`.
+        # A Glob pattern naming a place (absolute, or climbing with `..`) lists names anywhere:
+        # check its static prefix. A Grep's `pattern` is a regex, not a path.
         target = tool_input.get("file_path") or tool_input.get("path") or ""
         if not target and tool_name == "Glob":
             pat = str(tool_input.get("pattern") or "")
             if pat.startswith("/") or pat.startswith("~") or pat.startswith("../") or "/../" in pat:
                 target = _static_prefix(pat)
-    # Every path a tool names is inside the worktree. A tool that names none
-    # (a Glob or Grep with no `path`) runs from the worktree, which is the
-    # boundary itself.
+    # A tool that names no path runs from the worktree, the boundary itself.
     if target and not under_root(target, root):
         return False, f"{tool_name} outside the worktree is not permitted"
-    # Every tool that can read a file is a read: `Grep` returns the matching
-    # lines and `Glob` the names, so a secret `Read` refuses is one they must
-    # refuse too. A `Grep` that names no path searches the worktree, which is
-    # the repository the agent is here to change.
+    # Grep returns lines and Glob names, so they refuse the secrets Read refuses.
     if tool_name in ("Read", "Grep", "Glob"):
         if target and is_secret_path(target, root):
             return False, "reading secrets is not permitted"

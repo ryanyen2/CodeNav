@@ -1,33 +1,5 @@
-/**
- * schema.ts: the document vocabulary of the editor.
- *
- *   doc    := (heading | paragraph | bullet | numbered | source | kindBlock)+
- *   inline := text
- *   marks  := bold | code | link{href} | cite{symbol} | comment{block}
- *
- * The nodes follow the store's block kinds (docs/model.md, "Block kinds").
- * A heading, a paragraph and a list item hold one line of inline text; a line
- * break there is a new block, so there is no hard break. `bullet` and
- * `numbered` carry the indent `level`; a numbered item's number is computed
- * when the page is drawn (decorations.ts). A `source` node is a table, a
- * diagram or a code block: raw multi-line text in a code style, no marks.
- *
- * A block node carries two attributes from the projection: `bid`, its
- * identity, and `head`, the store position of the last op that touched it,
- * which is what adoption compares. Who wrote a word and which plan it belongs
- * to are not in the document. They are read from the projection's runs and
- * drawn as decorations.
- *
- * A person sets `bold`, `code`, `link` and `cite`, and the recorder sends
- * them. The projection sets `comment`; the recorder never sends it. Every
- * mark but `bold` is non-inclusive, so typing at its end is outside it, as
- * the store has it.
- *
- * Any other kind (an image, a url, a kind a newer codoc made) is a
- * `kindBlock`: an atom drawn as a card (card.ts) from the fields the
- * projection gives it. Comment blocks are not in the flow; they are cards in
- * the margin (comments.ts).
- */
+/** The editor's ProseMirror schema: one node per store block kind, a `kindBlock` card for any
+ *  other kind, and the marks bold, code, link, cite and comment (docs/editor.md, section 2). */
 import { Mark, Node, getSchema, mergeAttributes } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Text from '@tiptap/extension-text';
@@ -98,7 +70,6 @@ function listDepth(el: HTMLElement): number {
     return clampLevel(depth);
 }
 
-/** A list item. `ordered` says which HTML list it is read from. */
 function listItem(name: 'bullet' | 'numbered', ordered: boolean) {
     return Node.create({
         name,
@@ -118,7 +89,7 @@ function listItem(name: 'bullet' | 'numbered', ordered: boolean) {
     });
 }
 
-/** A table, a diagram or a code block: its `source` field, as plain lines. */
+/** A table, a diagram or a code block: its `source` field as plain lines. */
 const Source = Node.create({
     name: 'source',
     group: 'block',
@@ -147,9 +118,7 @@ const Source = Node.create({
     },
 });
 
-/** A block of any kind without a node type here: a plugin kind (an image, a
- *  url) or one a newer codoc made. `fields` are its projected fields and
- *  `layout` which of them are Text; the card view (card.ts) draws it. */
+/** Any kind without a node type here (a plugin kind, a newer codoc's), drawn by card.ts. */
 const KindBlock = Node.create({
     name: 'kindBlock',
     group: 'block',
@@ -163,7 +132,7 @@ const KindBlock = Node.create({
                     renderHTML: (attrs: Record<string, unknown>) => ({ 'data-kind': String(attrs.kind ?? '') }) },
             fields: { default: {}, renderHTML: () => ({}) },
             layout: { default: { text: [], flow: true, export: true }, renderHTML: () => ({}) },
-            // Read back from a copy: the block as its `codoc:` fence, which a paste reads.
+            // Read back from a copy, so a paste gets the block as its `codoc:` fence.
             fence: { default: null, parseHTML: (el: HTMLElement) => el.getAttribute('data-fence'), renderHTML: () => ({}) },
         };
     },
@@ -211,7 +180,7 @@ const Cite = Mark.create({
     },
     parseHTML() { return [{ tag: 'span[data-cite]' }]; },
     renderHTML({ mark, HTMLAttributes }) {
-        return ['span', mergeAttributes(HTMLAttributes, { 'data-cite': '', class: 'codoc-cite', title: `codoc:${mark.attrs.symbol}` }), 0];
+        return ['span', mergeAttributes(HTMLAttributes, { 'data-cite': '', class: 'codoc-cite', 'data-symbol': String(mark.attrs.symbol) }), 0];
     },
 });
 
@@ -222,7 +191,7 @@ const Comment = Mark.create({
         return { block: { default: '' } };
     },
     parseHTML() { return [{ tag: 'span[data-comment]' }]; },
-    renderHTML({ HTMLAttributes }) { return ['span', mergeAttributes(HTMLAttributes, { 'data-comment': '', class: 'codoc-comment' }), 0]; },
+    renderHTML({ mark, HTMLAttributes }) { return ['span', mergeAttributes(HTMLAttributes, { 'data-comment': mark.attrs.block, class: 'codoc-comment' }), 0]; },
 });
 
 export function codocSchema() {

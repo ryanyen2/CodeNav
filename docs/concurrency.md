@@ -840,7 +840,7 @@ store as the folded ops left it:
 | `bind.attach` | binding | the hashes | `import` |
 | `plan.open` | plan | `kind`, `target`, `note`, `ops`, `opened_by`, `build` | the plan's actor |
 | `plan.accept` or `plan.reject` | plan | `verdict`, the op it folded; it sets the plan's status and verdict and does nothing else | the actor who decided |
-| `feature.handoff` | block with a `handoff` or `realized` frontier | `covers` and `realized`, the two frontiers; `asked`, `delete_code` of the latest hand-off | that hand-off's actor; `import` when `covers` is empty |
+| `feature.handoff` | block with a `handoff` or `realized` frontier | `covers` and `realized`, the two frontiers; `handoff_covers`, what each hand-off in force covered; `asked`, `delete_code` of the latest hand-off | that hand-off's actor; `import` when `covers` is empty |
 
 The fold's `feature.handoff` is the one place a watermark's frontiers are restored. It
 carries `realized`, a field only a snapshot writes, and with it the op sets `handoff` to
@@ -889,8 +889,12 @@ It adopts each new projection block by block.
 
 - A block is **held** while one of its ops is unacked, or while the projection in hand
   does not contain the last op the applier applied for it (that op is outside the
-  projection's `frontier`). A held block keeps its node and its place.
-- A gesture holds every block it names and every block it added or removed.
+  projection's `frontier`). A held block keeps its node. It keeps its place when the
+  page put it there: a block the page added or split off, and every block of a range the
+  page moved, go after the nearest block before them on the page that stays, which is
+  what the op names. Any other held block stands where the projection puts it.
+- A gesture holds every block it names, every block it added or removed, and every block
+  of the range it moved.
 - A projection from another `store` drops the page's last-applied ops and re-reads every
   block with no op in flight; ops in flight keep their blocks held. Within
   one `store`, one whose `head` is lower than the one already shown is dropped.

@@ -1,21 +1,7 @@
-"""Run the realize queue through the Claude Agent SDK.
+"""Run the realize queue through the Claude Agent SDK, printing one line per agent action
+and keeping the agent epoch and the realizing lease alive from its tool calls.
 
-``claude_agent_sdk.query("/codoc:realize")`` streams every agent message back, so
-codoc reacts to each action as it happens:
-
-* **terminal**: one compact line per action (edit / read / reflect / fetch /
-  run), so the person can see what the agent is doing without reading the
-  diff. Plain text, dim ANSI only on a tty.
-* **activity.json**: every file touch reopens the agent epoch and renews its
-  lease, as the interactive pre-tool hook does (``workspace.epoch``).
-* **status.json**: the pass renews the realizing lease from its own tool
-  activity. ``autorealize.start_realize`` takes the lease and starts this
-  module as ``python -m codoc.claude.sdk_realize <root> [<permission mode>]``,
-  for ``codoc realize`` and for the daemon.
-
-The SDK import is guarded: :func:`sdk_available` gates engine selection, and
-everything event-side is duck-typed, so tests need no SDK installed.
-"""
+The SDK import is guarded and messages are duck-typed, so tests need no SDK."""
 from __future__ import annotations
 
 import os
@@ -25,20 +11,17 @@ from pathlib import Path
 from typing import Any, Callable
 
 from codoc.claude import autorealize
-from codoc.workspace.epoch import close_epoch, reopen_epoch, repo_relative, touch_epoch
 from codoc.daemon.publish import renew_realizing
+from codoc.workspace.epoch import close_epoch, reopen_epoch, repo_relative, touch_epoch
 from codoc.workspace.layout import CODOC_DIR, REALIZE
 
 Printer = Callable[[str], None]
 
 _WRITE_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 _READ_TOOLS = frozenset({"Read"})
-# Tools that are pure orchestration noise in a compact readout.
 _QUIET_TOOLS = frozenset({"TodoWrite", "Task", "Glob", "Grep", "AskUserQuestion"})
 
-# How often tool activity renews the realizing lease. Well under the lease
-# itself, so one long directive never lets it lapse mid-pass, and coarse enough
-# not to rewrite status.json on every tool call.
+# Well under the lease, so a long directive never lets it lapse; coarse, so status.json is not rewritten per call.
 _HEARTBEAT_INTERVAL_SECONDS = 60.0
 
 
@@ -60,9 +43,7 @@ def _dim(s: str, tty: bool) -> str:
 
 
 class RealizeMonitor:
-    """Streamed agent events → one compact terminal line each, plus the
-    activity and lease signals. SDK-free (duck-typed messages) so it is
-    unit-testable."""
+    """Streamed agent events to one terminal line each, plus the epoch and lease signals."""
 
     def __init__(self, root_dir: str, codoc_dir: str, *,
                  printer: Printer = print, tty: bool | None = None) -> None:
@@ -76,25 +57,17 @@ class RealizeMonitor:
         self.result_text = ""
         self.cost: float | None = None
         self._started = time.monotonic()
-        self._last_heartbeat = 0.0  # monotonic ts of the last lease renewal
-        # The epoch this pass opens when no hook has opened one: its own, so
-        # only this pass closes it (``close``), and no other session's stop.
+        self._last_heartbeat = 0.0
+        # The pass's own epoch id, so only this pass closes it, and no other session's stop.
         self.session = f"realize-{os.getpid()}"
-
-    # -- helpers ---------------------------------------------------------
-
-    def _rel(self, path: str) -> str | None:
-        return repo_relative(path, self.codoc_dir)
 
     def _line(self, glyph: str, verb: str, detail: str, *, quiet: bool = False) -> None:
         text = f"  {glyph} {verb:<8}{detail}"
         self.printer(_dim(text, self.tty) if quiet else text)
 
-    def _maybe_heartbeat(self, *, _clock: Callable[[], float] = time.monotonic) -> None:
-        """Renew the realizing lease from the pass's own tool activity, at most
-        once per :data:`_HEARTBEAT_INTERVAL_SECONDS`. Any tool call proves the
-        pass is alive. No-op unless status.json already says ``realizing``."""
-        now = _clock()
+    def _maybe_heartbeat(self) -> None:
+        """Renew a held realizing lease, at most once per ``_HEARTBEAT_INTERVAL_SECONDS``."""
+        now = time.monotonic()
         if now - self._last_heartbeat < _HEARTBEAT_INTERVAL_SECONDS:
             return
         self._last_heartbeat = now
@@ -104,28 +77,22 @@ class RealizeMonitor:
             pass
 
     def _record_touch(self) -> None:
-        """Open the epoch and renew its lease, as the interactive pre-tool
-        hook does: a streamed tool-use block arrives when the tool is
-        requested, before it writes."""
+        """Open the epoch and renew it, as the pre-tool hook does: a tool-use block arrives before the tool writes."""
         try:
             reopen_epoch(self.codoc_dir, self.session)
             touch_epoch(self.codoc_dir)
         except Exception:  # noqa: BLE001 (signals never break the run)
             pass
 
-    # -- event entrypoints --------------------------------------------------
-
     def on_tool_use(self, name: str, tool_input: dict | None) -> None:
         tool_input = tool_input or {}
-        # Any tool activity (including the quiet tools below) is evidence the
-        # pass is alive: renew the lease before the early returns.
-        self._maybe_heartbeat()
+        self._maybe_heartbeat()          # any tool call, quiet ones included, shows the pass is alive
         if name in _QUIET_TOOLS:
             return
 
         if name in _WRITE_TOOLS or name in _READ_TOOLS:
             path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-            rel = self._rel(path)
+            rel = repo_relative(path, self.codoc_dir)
             if rel is None:
                 return
             self._record_touch()
@@ -153,8 +120,7 @@ class RealizeMonitor:
             return
 
     def handle_message(self, msg: Any) -> None:
-        """Duck-typed: AssistantMessage carries ``content`` blocks (a tool-use
-        block has ``name`` + ``input``); ResultMessage carries the outcome."""
+        """Duck-typed: a tool-use block has ``name`` and ``input``; ResultMessage carries the outcome."""
         content = getattr(msg, "content", None)
         if isinstance(content, list):
             for block in content:
@@ -170,13 +136,11 @@ class RealizeMonitor:
     def summary(self) -> str:
         done = f"{len(self.writes)} file(s) written · {self.reflections} reflection(s)"
         return autorealize.summary(not self.errored, time.monotonic() - self._started, self.cost,
-                       self.result_text if self.errored else done)
+                                   self.result_text if self.errored else done)
 
 
 async def consume_stream(monitor: RealizeMonitor, stream: Any) -> None:
-    """Drain the SDK message stream into the monitor. An exception mid-stream
-    (SDK error, broken pipe, rate limit) marks the run failed instead of
-    propagating."""
+    """Drain the SDK stream into the monitor; an exception mid-stream marks the run failed."""
     try:
         async for msg in stream:
             monitor.handle_message(msg)
@@ -192,9 +156,7 @@ async def _run(root_dir: str, codoc_dir: str, *, permission_mode: str,
     options = ClaudeAgentOptions(
         cwd=root_dir,
         permission_mode=permission_mode,
-        # Load the codoc MCP server (registered at local scope for this path),
-        # the hooks in .claude/settings.local.json and the /codoc:realize command.
-        # The SDK loads no filesystem settings unless asked.
+        # The SDK loads no filesystem settings unless asked: the MCP server, hooks and command live there.
         setting_sources=["user", "project", "local"],
     )
 
@@ -202,24 +164,18 @@ async def _run(root_dir: str, codoc_dir: str, *, permission_mode: str,
     printer("codoc realize · /codoc:realize · claude-agent-sdk")
     try:
         await consume_stream(monitor, query(prompt="/codoc:realize", options=options))
-    except Exception:  # noqa: BLE001
-        # A synchronous raise from query() (invalid options, auth failure) lands
-        # here; mark failed, never propagate.
+    except Exception:  # noqa: BLE001 (a synchronous raise from query(): invalid options, auth)
         monitor.errored = True
     close_epoch(codoc_dir, f"ep-{monitor.session}")    # the pass's own epoch, when no hook opened one
     printer(monitor.summary())
     return 1 if monitor.errored else 0
 
 
-def run_sdk_realize(root_dir: str, codoc_dir: str | None = None, *,
-                    permission_mode: str = "acceptEdits",
-                    printer: Printer = print) -> int:
-    """Implement the queued ``realize.md`` via the Claude Agent SDK (blocking).
-
-    Returns a process-style exit code (0 ok / 1 failed / 2 unavailable)."""
+def run_sdk_realize(root_dir: str, *, permission_mode: str = "acceptEdits", printer: Printer = print) -> int:
+    """Build the queued ``realize.md`` through the SDK; exit code 0 ok, 1 failed, 2 unavailable."""
     import asyncio
 
-    codoc = codoc_dir or str(Path(root_dir) / CODOC_DIR)
+    codoc = str(Path(root_dir) / CODOC_DIR)
     if not (Path(codoc) / REALIZE).exists():
         printer("codoc realize · nothing queued (.codoc/realize.md absent)")
         return 0

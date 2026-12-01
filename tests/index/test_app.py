@@ -26,10 +26,8 @@ def test_tests_are_excluded_until_index_exclude_says_otherwise(tmp_path):
 
 
 def test_a_path_spelled_with_another_case_names_no_file_the_index_reads(tmp_path):
-    """On a case-insensitive filesystem (macOS and Windows by default)
-    `SRC/rate.py` opens `src/rate.py`, but the walk keys that file
-    `src/rate.py` only. A binding under another spelling would be a key the
-    index never produces, so no file is read under it."""
+    """On a case-insensitive filesystem `SRC/rate.py` opens `src/rate.py`, but the walk keys it only by
+    its listed spelling."""
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "rate.py").write_text("def limit():\n    return 1\n")
     if not (tmp_path / "SRC" / "rate.py").exists():

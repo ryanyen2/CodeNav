@@ -1,8 +1,5 @@
 // @vitest-environment jsdom
-/**
- * A block of a kind this editor has no node type for: drawn as a card whose
- * Text fields (from the block's layout) are editable text areas.
- */
+// A kind with no node type: a card whose layout's Text fields are editable text areas.
 import { describe, expect, it } from 'vitest';
 
 import { TextSelection } from '@tiptap/pm/state';

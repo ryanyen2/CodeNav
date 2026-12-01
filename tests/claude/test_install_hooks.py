@@ -58,8 +58,7 @@ def test_install_writes_local_settings_registers_locally_and_clears_the_tracked_
 
 
 def test_when_the_interpreter_would_import_another_codoc_the_hooks_and_server_are_pointed_at_this_one(tmp_path, monkeypatch):
-    """codoc run from a checkout beside another codoc installed in the same
-    environment: the installed hooks and server must not run the other one."""
+    """codoc run from a checkout beside another codoc installed in the same environment."""
     from pathlib import Path
     root = _repo(tmp_path, monkeypatch)
     here = str(Path(I.codoc.__file__).resolve().parent.parent)

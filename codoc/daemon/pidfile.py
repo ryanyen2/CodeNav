@@ -1,17 +1,7 @@
-"""Whether a daemon owns a checkout: the lock on ``.codoc/watch.pid``.
+"""Whether a daemon owns a checkout: its ``flock`` on ``.codoc/watch.pid`` (docs/concurrency.md, 1. Processes).
 
-A daemon holds an exclusive ``flock`` on the file from its start until it
-exits, and writes its pid into it for a person to read. A daemon is alive
-exactly while the lock is held. The OS drops the lock however the process
-ends, so a file left by a killed daemon, or naming a pid another program has
-since been given, reads as no daemon. Every other writer asks
-``daemon_running`` to decide between the daemon's inbox and applying for
-itself.
-
-The file is never removed. A daemon that removed it as it exited could leave
-one starting at that moment holding the lock on a file no longer at the path,
-where no writer would see it.
-"""
+The pid in the file is for a person; liveness is the lock. The file is never removed: a
+daemon removing it at exit could leave one starting then locking a file no longer at the path."""
 from __future__ import annotations
 
 import fcntl
@@ -31,10 +21,9 @@ def pid_alive(pid: int) -> bool:
 
 
 def hold_pidfile(codoc_dir: str | Path) -> bool:
-    """Take the daemon's lock on watch.pid and write this process's pid into
-    it. The lock is kept until the process exits. False, with nothing taken,
-    when another daemon holds it. A writer asking ``daemon_running`` holds the
-    lock for an instant, which the one-second wait in ``hold_lock`` outlasts."""
+    """Take the daemon's lock until exit; False when another daemon holds it.
+
+    A writer asking ``daemon_running`` holds the lock for an instant; ``hold_lock`` waits a second."""
     return hold_lock(Path(codoc_dir) / PIDFILE) is not None   # the descriptor stays open: closing it would release the lock
 
 

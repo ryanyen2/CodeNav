@@ -71,6 +71,7 @@ How each tree edit lands:
 |---|---|
 | `attach`, `detach` | Trunk. Under the node's plan when the node is new in the same answer. |
 | `add_node`, `move_node`, `delete_node` | A plan. `delete_node` is a `delete` plan. |
+| `note` | Trunk: a comment thread of `scope: note` beside the block it names, for a detail too fine for the description. It changes no prose and asks for nothing. The same words on the same block are refused. |
 | `amend` | Through `ingest` and the machine gate: the trunk when every block is a small rewording and the feature is not held, otherwise one plan for the whole amend. The model reads each feature in the `loop` mode: with the loop's own open plans taken, and every open plan that answers a hand-off (one of its ops cites it, and it is not a `codoc_propose` build plan, which comes before the code), such as the plan an agent's `codoc_reflect` opened while it built. So it proposes only what those plans leave out, and nothing when they say it all: one change gets one proposal. When the loop has an open plan on the feature, the amend's plan is that one, and a block holding its words is rewritten under it; the loop never writes into another actor's plan (`plan_ingest` refuses a block holding its words). A new block follows the block the entry before it names, else ends the description. |
 
 When the pass runs because an agent session closed, every op it writes on a queued
@@ -82,9 +83,15 @@ pass caused by a hand edit cites nothing.
 ### Document to code: realize
 
 1. The person edits the document. Their words are `ink`: `unsent` until a hand-off
-   covers them ([model.md](model.md#views)).
+   covers them ([model.md](model.md#views)). Deleting words of their own that no hand-off
+   covered takes the edit back rather than asking for a removal, so typing a word and
+   deleting it leaves the feature as it was.
 2. A hand-off records `feature.handoff`. Its `covers` defaults to the applier's frontier,
-   so it includes the edits flushed in the same batch.
+   so it includes the edits flushed in the same batch. A heading that groups features (it
+   has a child heading and no bindings of its own, [model.md](model.md#phase)) is
+   structure, not a request: what the person writes in it is not ink, it is never
+   `edited`, ⌘S does not send it, and a hand-off naming it is refused with `group`. Its
+   children are handed off as themselves.
 3. The applier writes every queued hand-off into `.codoc/realize.md`, as `loops/realize.py`'s
    `directive` renders it. An open comment thread is in it, each message voiced by its
    author: a hub contributor's as their suggestion, not the person's note
@@ -141,7 +148,7 @@ One gesture is one batch, and a batch is the undo unit. Typing is flushed as one
 
 | gesture | where | ops | what the person sees |
 |---|---|---|---|
-| Type in a heading or paragraph | editor | `text.insert`, `text.delete` | Blue ink, unsent. |
+| Type in a heading or paragraph | editor | `text.insert`, `text.delete` | Blue ink, unsent, from the keystroke; none in a heading that groups features. Teammates see it in orange. |
 | Enter | editor | `block.split` | Two blocks. Splitting a heading leaves a heading and a paragraph. |
 | Enter over a selection inside one block | editor | `text.delete`, then `block.split` (two batches) | |
 | `#`..`######` and a space at the start of a block | editor | `text.delete` of the hashes, `block.set(kind = heading, level)` | A new feature. The blocks after it, up to the next heading, are its body. |
@@ -149,16 +156,17 @@ One gesture is one batch, and a batch is the undo unit. Typing is flushed as one
 | Backspace at the start, or Delete at the end, of a paragraph next to a paragraph | editor | `block.merge` | One paragraph. Each word keeps its author. |
 | Backspace or Delete at a heading boundary | editor | none | The caret moves across the boundary. |
 | Delete or Backspace over a selection across paragraphs | editor | `text.delete` per block, one `block.delete` naming every block wholly inside, `block.merge` of the two ends | A selection that touches a heading is refused with a message. |
-| Tab, Shift-Tab on a heading | editor | `block.move` of the heading to where it is, with `level_delta` ±1 | Every heading under it changes level with it. |
+| Tab on a heading | editor | `block.move` after the block before it, with the `level_delta` that makes it the last child of its previous sibling | Every heading under it moves with it. With no previous sibling, nothing. |
+| Shift-Tab on a heading | editor | `block.move` after the last block of its parent's range, at the parent's level | It becomes its parent's next sibling; the siblings after it stay with the parent. |
 | Tab, Shift-Tab on a list item | editor | `block.set(level)` on that item | Only that item changes depth. |
-| Drag a block's handle | editor | `block.move` | A heading moves with its range. |
+| Drag a block's handle | editor | `block.move` | A heading moves with its range, only to a feature boundary: on the upper half of a heading's line it becomes that heading's previous sibling; anywhere else in a feature it goes right after the feature's body ([editor.md](editor.md)). A move past level 6 is refused. |
 | Paste several paragraphs | editor | `text.insert` into the caret's block, then `block.add` and `text.insert` per further paragraph | The person is the author of all of it. |
 | Paste inside one block | editor | `text.delete`, `text.insert`, `text.mark` per mark in the pasted text | |
-| `@` and a symbol | editor | `text.delete` of `@query`, `text.insert` of the label, `text.mark(cite)` | An inline citation; clicking it opens the code. |
+| `@` and a symbol | editor | `text.delete` of `@query`, `text.insert` of the label, `text.mark(cite)`, `text.mark(code)` | The symbol's name as code, cited: the block's source chip lists it, and ⌘-click opens it. |
 | Find and Replace | editor | `text.delete`, `text.insert` | |
 | Comment on selected words | editor | `block.add(comment)`, `text.insert` of the body, `text.mark(comment)` | A card in the margin. |
 | Reply, Resolve | editor | `block.add(comment)` with the same `thread`; `block.set(status)` on each message | |
-| Build it on a comment | editor | `feature.handoff` with the thread's words as `asked` | The host runs `codoc realize` in a terminal. |
+| Hand off on a comment thread | editor | `feature.handoff`; the open thread reaches the agent through the comment kind | The host runs `codoc realize` in a terminal. |
 | Hand off (⌘S or the toolbar) | editor | `feature.handoff` per `edited` feature the projection's `editors` lists the viewer in | Ink turns from unsent to sent. A feature only a teammate edited stays edited, drawn as a ring, and goes out with their ⌘S. |
 | `codoc handoff <feature> [--asked …] [--delete-code]` | CLI | `feature.handoff` | |
 | Accept all, Reject all | editor | `plan.accept` or `plan.reject` per open plan; with Accept, `feature.handoff` for each feature a plan opened with `build` touches (the projection's `plans[].hands_off`) | Accepted words become ordinary text with the plan's author; an accepted `codoc_propose` plan is queued. |
@@ -263,7 +271,7 @@ skipped, so a second run does not stack translations. The daemon must be stopped
 
 | surface | reads |
 |---|---|
-| Ink, plan words, cuts and mark toggles, ground | `claims` in `projection.json` |
+| Ink, removals, plan words, cuts and mark toggles, ground | `claims` in `projection.json` |
 | Marker at each heading, tree rows | `phases`; `realizing` comes from the lease in `status.json`, applied by the daemon |
 | History | `attribution` runs; `history.json` for the scrubber |
 | Status line, toolbar chip | `status.json` |

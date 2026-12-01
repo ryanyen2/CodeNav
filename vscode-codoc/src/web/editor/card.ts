@@ -1,23 +1,6 @@
-/**
- * card.ts: a block of a kind this editor has no node type for.
- *
- * The card shows the kind's name, one text area per Text field the block's
- * layout names, and every other field read-only as a short JSON summary. A
- * kind codoc does not ship also gets a note saying why the block looks
- * generic. An edit in a text area is compared with that field's shadow
- * (`reconcileText`) and becomes text ops on the field's path, recorded like
- * any gesture, so the person is the author of the words.
- *
- * The rows are built once. A new projection updates them in place, so a text
- * area keeps its focus, and its caret stays after the character it sat after,
- * found by identity. While an IME composition is open the block is held (the
- * outbox reads `composing`), so no projection rewrites the field under it;
- * the composed text is compared with the shadow when the composition ends.
- *
- * The shadows live in `CardFields`, keyed by block, outside the view: a view
- * ProseMirror draws again keeps the person's unacked words, and the outbox
- * resolves their provisional refs when the daemon acks.
- */
+// A block of a kind with no node type: its name, a text area per Text field (edits become
+// text ops via `reconcileText`), and the other fields read-only. Rows update in place,
+// so a focused area keeps its caret; shadows live in `CardFields`, outside the view.
 import type { Node as PMNode } from '@tiptap/pm/model';
 import type { EditorView, NodeView } from '@tiptap/pm/view';
 
@@ -26,11 +9,11 @@ import { reconcileText } from '../calc/recorder';
 import { Shadow } from '../calc/shadow';
 import { GESTURE_CIDS, RECORDED } from './commands';
 
-/** Per card block: the projected fields its shadows were built from, one
- *  shadow per Text field, and whether an IME composition is open in it. */
+/** Per card block: the fields its shadows were built from, a shadow per Text field, and
+ *  whether an IME composition is open (the outbox holds the block while it is). */
 export type CardFields = Map<string, { from: unknown; shadows: Map<string, Shadow>; composing?: boolean }>;
 
-/** Kinds codoc ships that have no node type here. Any other kind gets the note. */
+/** Kinds codoc ships that have no node type here; any other kind gets the note. */
 const SHIPPED = new Set(['image', 'url', 'pdf', 'screenshot']);
 export const UNKNOWN_KIND_NOTE = 'made by a newer codoc or a plugin this editor does not have';
 
@@ -61,7 +44,7 @@ export function cardView(node: PMNode, view: EditorView, cards: CardFields, next
     const paths = (node.attrs.layout as Layout).text;
     const bid = node.attrs.bid as string;
 
-    /** The entry for this node, its shadows rebuilt only when the projected fields are new. */
+    /** Shadows are rebuilt only when the projected fields are new. */
     const entryFor = (n: PMNode) => {
         let entry = cards.get(bid);
         if (!entry || entry.from !== n.attrs.fields) {
@@ -80,7 +63,7 @@ export function cardView(node: PMNode, view: EditorView, cards: CardFields, next
         const shadow = entryFor(current).shadows.get(path);
         if (!shadow) return;
         const { ops, cids } = reconcileText({ bid, path }, area.value, shadow, nextCid);
-        if (ops.length) view.dispatch(view.state.tr.setMeta(RECORDED, ops).setMeta(GESTURE_CIDS, cids).setMeta('addToHistory', false));
+        if (ops.length) view.dispatch(view.state.tr.setMeta(RECORDED, ops).setMeta(GESTURE_CIDS, cids));
     };
 
     const dom = el('div', `codoc-kind codoc-kind-${kind}`);
@@ -107,7 +90,7 @@ export function cardView(node: PMNode, view: EditorView, cards: CardFields, next
     }
     dom.append(...rows, extras);
 
-    /** Bring the rows in line with `n`. `was` are the shadows the text areas showed. */
+    /** `was` are the shadows the text areas showed, to keep the caret by identity. */
     const fill = (n: PMNode, was?: Map<string, Shadow>) => {
         const shadows = entryFor(n).shadows;
         for (const [path, a] of areas) {
@@ -135,7 +118,6 @@ export function cardView(node: PMNode, view: EditorView, cards: CardFields, next
             if (fresh) fill(n, was);
             return true;
         },
-        // The text areas are the card's own; ProseMirror neither handles their events nor reads their DOM.
         stopEvent: ev => ev.target instanceof HTMLTextAreaElement,
         ignoreMutation: () => true,
         destroy() {

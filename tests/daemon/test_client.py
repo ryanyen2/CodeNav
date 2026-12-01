@@ -1,5 +1,4 @@
-"""Writers with no daemon: the applier lock, a held workspace catching up
-with another process, and the ingest answer on both paths."""
+"""Writers with no daemon: the applier lock, catching up with another process, ingest answers."""
 import json
 from pathlib import Path
 
@@ -12,8 +11,6 @@ from tests.helpers import T, another_daemon, refs, seed
 
 
 def test_ingest_of_identical_text_reports_the_same_thing_on_both_paths(tmp_path):
-    """An ingest that changes nothing gives the agent the same answer with no
-    daemon as through the inbox."""
     from codoc.daemon import client
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws); ws.close()
@@ -31,10 +28,7 @@ def test_ingest_of_identical_text_reports_the_same_thing_on_both_paths(tmp_path)
 
 
 def test_a_second_daemonless_writer_does_not_lose_the_firsts_work(tmp_path):
-    """With no daemon, a writer is the applier for one call, and the MCP
-    server keeps its workspace between calls. `client.applying` takes an
-    exclusive lock for the turn and rebuilds when another process's log grew,
-    so a second writer's ops land and every publish describes both."""
+    """The held MCP workspace rebuilds under the lock when another process's log grew."""
     import subprocess
     import sys
 
@@ -68,10 +62,7 @@ print(client.write({str(cd)!r}, client="cli", bodies=[{{"kind": "text.insert", "
 
 
 def test_a_fold_does_not_orphan_the_session_a_held_applier_is_still_writing(tmp_path):
-    """A held daemonless applier (the MCP server between calls) has an open
-    session file whose every op is settled. A snapshot archives only a file
-    its writer closed, so the applier's next op goes to a file that is
-    replayed."""
+    """A snapshot archives only closed files, so the held applier's next op lands in a replayed one."""
     from codoc.daemon import client
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws); ws.close()
@@ -92,10 +83,7 @@ def test_a_fold_does_not_orphan_the_session_a_held_applier_is_still_writing(tmp_
 
 
 def test_a_held_appliers_reads_see_what_another_process_wrote(tmp_path):
-    """`read()` catches a held workspace up when another process's log grew,
-    as `applying()` does. Every MCP read, and the `base_text` its `reflect`
-    computes, goes through it; a stale read would make the agent's next amend
-    `stale_base`."""
+    """A stale read would make the agent's next amend `stale_base`."""
     import subprocess
     import sys
 
@@ -119,8 +107,6 @@ client.write({str(cd)!r}, client="cli", bodies=[{{"kind": "text.insert", "target
 
 
 def test_an_amends_new_block_cannot_carry_words_attributed_to_someone_else(tmp_path):
-    """An amend's bodies are cleaned like any other submission: a `block.add`
-    carrying snapshot `texts` does not land the owner's words for the agent."""
     from codoc.calculus.derive import attribution
     from codoc.daemon import client
     cd = tmp_path / ".codoc"
@@ -138,9 +124,7 @@ def test_an_amends_new_block_cannot_carry_words_attributed_to_someone_else(tmp_p
 
 
 def test_a_writer_that_waited_for_the_lock_while_a_daemon_started_uses_its_inbox(tmp_path, monkeypatch):
-    """A writer that saw no daemon and got the applier lock only after the
-    daemon's start-up rebuild would apply ops the daemon never reads. It asks
-    again under the lock and submits to the inbox."""
+    """It asks again under the lock: the daemon's start-up rebuild never reads what it would apply."""
     from contextlib import ExitStack, contextmanager
 
     from codoc.daemon import client
@@ -165,9 +149,7 @@ def test_a_writer_that_waited_for_the_lock_while_a_daemon_started_uses_its_inbox
 
 
 def test_codoc_status_reads_the_tree_from_the_logs_alone(tmp_path):
-    """`codoc status` and `codoc_status` take the state from the same replay
-    as their counts, not from a `status.json` the daemon wrote from an older
-    store."""
+    """Not from a `status.json` the daemon wrote from an older store."""
     from codoc.daemon import reads
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)

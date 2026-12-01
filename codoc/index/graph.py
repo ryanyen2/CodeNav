@@ -1,10 +1,5 @@
-"""The code dependency graph as an in-memory structure with a JSON cache.
-
-Derived from the index (``extract.py`` reads chunk sources with tree-sitter),
-never part of the calculus, safe to drop and rebuild. Edges are the dicts
-``extract`` produces: ``{src_file, src_symbol, dst_name, dst_symbol, dst_file,
-kind, internal}``. Traversal follows ``internal == 1`` edges only.
-"""
+"""The code dependency graph over ``extract``'s edge dicts, with a JSON cache; derived and safe to drop.
+Queries see ``internal`` edges only."""
 from __future__ import annotations
 
 import json
@@ -23,7 +18,6 @@ class Graph:
         for e in edges or []:
             self._add(e)
 
-    # ── building ───────────────────────────────────────────────────────────
     def _key(self, e: dict) -> tuple[str, str, str]:
         return (e["src_symbol"], e["dst_name"], e["kind"])
 
@@ -61,7 +55,6 @@ class Graph:
         for e in extract_edges_for_changed(changed_rows, rows):
             self._add(e)
 
-    # ── queries ────────────────────────────────────────────────────────────
     def edges_out(self, symbol: str) -> list[dict]:
         return [e for e in self._out.get(symbol, []) if e.get("internal")]
 
@@ -85,8 +78,7 @@ class Graph:
         return set(symbols).union(*(self.neighbors(s) for s in symbols))
 
     def neighbor_feature(self, symbol: str, owner_of) -> str | None:
-        """The feature owning most of ``symbol``'s neighbours; ``owner_of(symbol)``
-        returns a feature id or None."""
+        """The feature owning most of ``symbol``'s neighbours; ``owner_of(symbol)`` is a feature id or None."""
         count: dict[str, int] = {}
         for s in self.neighbors(symbol):
             f = owner_of(s)
@@ -94,9 +86,8 @@ class Graph:
                 count[f] = count.get(f, 0) + 1
         return max(count, key=count.get) if count else None
 
-    # ── cache ──────────────────────────────────────────────────────────────
     def dumps(self) -> str:
-        """The graph as JSON text for the caller to write; ``load`` reads it back."""
+        """JSON text for the caller to write; ``load`` reads it back."""
         return json.dumps(list(self._edges.values()), ensure_ascii=False)
 
     @classmethod

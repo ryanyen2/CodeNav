@@ -90,8 +90,7 @@ def test_auth_gate_records_roles_and_a_suggester_cannot_set_the_language(tmp_pat
     assert r.status_code == 302 and COOKIE_NAME in r.cookies
     c.cookies.set(COOKIE_NAME, r.cookies[COOKIE_NAME])
     assert c.get("/api/whoami").json() == {"authenticated": True, "login": "alice", "role": SUGGEST}
-    # The actor is namespaced: a GitHub login called "local" can never arrive
-    # as the maintainer's own identity, here or in the roles table.
+    # Namespaced: a login called "local" is never the maintainer's own identity.
     assert Roles.load(cd).table == {"human:gh:alice": SUGGEST}
     assert json.loads((cd / "config.json").read_text())["roles"] == {"human:gh:alice": SUGGEST}
     assert c.post("/api/message", headers={"x-codoc-csrf": "1"}, json={"kind": "set-language", "tag": "ja"}).status_code == 403
@@ -125,8 +124,7 @@ def test_feed_sends_a_snapshot_then_only_changes_and_this_viewers_acks(tmp_path)
 
 
 def test_the_hub_shows_the_language_the_daemon_resolved(tmp_path):
-    """The status message carries status.json's tag, never config.json's raw
-    one, and a config.json the hub cannot parse does not drop the message."""
+    """status.json's tag, never config.json's raw one; an unparseable config.json does not drop the message."""
     from codoc.serve.push import status_message
     cd = workspace(tmp_path)
     status = json.loads((cd / "status.json").read_text())
@@ -138,10 +136,7 @@ def test_the_hub_shows_the_language_the_daemon_resolved(tmp_path):
 
 
 def test_the_hub_sends_a_language_change_made_during_a_build(tmp_path, monkeypatch):
-    """The feed notices status.json by mtime and size. A language changed while
-    a pass holds the lease is written into the lease without renewing it, and
-    the file's mtime moves with the write, so a tag as long as the old one
-    (en to ja) still reaches the viewers."""
+    """The feed notices status.json by mtime and size, so a same-length tag (en to ja) still reaches viewers."""
     import os
     from codoc.daemon.publish import read_status, write_realizing, write_status
     from codoc.workspace.config import write_config
@@ -163,10 +158,7 @@ def test_the_hub_sends_a_language_change_made_during_a_build(tmp_path, monkeypat
 
 
 def test_a_config_that_does_not_parse_is_never_written_over(tmp_path):
-    """config.json is tracked: one that does not parse (a merge conflict, a
-    trailing comma) holds settings only a person can recover. A sign-in does
-    not record a role into it, and a setting written to it is refused, so
-    doc_language, index_exclude and the other roles stay where they are."""
+    """It holds settings only a person can recover: no role is recorded and no setting written into it."""
     import pytest
     from codoc.serve.auth import record_role
     from codoc.workspace.config import ConfigUnreadable, read_config, write_config
@@ -182,10 +174,7 @@ def test_a_config_that_does_not_parse_is_never_written_over(tmp_path):
 
 
 def test_a_role_a_sign_in_could_not_record_is_recorded_once_the_file_is_fixed(tmp_path):
-    """A maintainer who signs in while config.json is merge-conflicted keeps
-    the role in their session only. The next re-check records it, without
-    waiting for the role to change, so the applier does not take them for a
-    suggester (and refuse their verdicts) until the cookie expires."""
+    """Else the applier takes a maintainer for a suggester until the cookie expires."""
     cd = workspace(tmp_path)
     (cd / "config.json").write_text("<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> theirs\n")
     auth = AuthContext(SessionStore(), resolver=FakeResolver({"alice": "admin"}), oauth=FakeOAuth(), recheck_seconds=0)
@@ -199,10 +188,7 @@ def test_a_role_a_sign_in_could_not_record_is_recorded_once_the_file_is_fixed(tm
 
 
 def test_a_viewer_keeps_receiving_acks_after_the_daemon_trims_the_ack_file(tmp_path):
-    """`rotate_acks` rewrites the ack file to its newest lines at every daemon
-    start, and both tails (this one and `provider.ts`'s `readFrom`) follow it
-    by byte offset. A file shorter than where a tail stopped is read again from
-    the start, so acks keep arriving and held blocks are released."""
+    """`rotate_acks` shortens the file at every daemon start; a tail past its end reads from the start."""
     cd = workspace(tmp_path)
     for i in range(2100):
         inbox.ack(cd, "hub-alice", f"c{i}", None)
@@ -215,10 +201,7 @@ def test_a_viewer_keeps_receiving_acks_after_the_daemon_trims_the_ack_file(tmp_p
 
 
 def test_the_feed_sends_acks_before_the_projection_that_followed_them(tmp_path):
-    """Disk order: the daemon acks during the drain and publishes afterwards.
-    The editor skips a held block when it adopts, and the ack is what lifts the
-    hold, so the feed sends the acks first and the block is free when its
-    projection lands."""
+    """The ack lifts the hold the editor's adoption skips, so it goes first, as on disk."""
     cd = workspace(tmp_path)
     feed = Feed(cd, "ide")
     feed.pending()
@@ -234,8 +217,6 @@ def test_the_feed_sends_acks_before_the_projection_that_followed_them(tmp_path):
 
 
 def test_a_contributor_and_the_person_edit_one_checkout_at_once(tmp_path):
-    """The workflow the hub exists for: a suggester proposes from the browser
-    while the person types in VS Code, and only a maintainer's verdict lands it."""
     from codoc.calculus.derive import markdown, phase, plan_claims
     from codoc.daemon.publish import Publisher
     from codoc.workspace.config import write_config
@@ -273,8 +254,7 @@ def test_a_contributor_and_the_person_edit_one_checkout_at_once(tmp_path):
 
 
 def test_a_revoked_collaborator_loses_the_session_at_the_next_recheck(tmp_path):
-    """A role is decided at sign-in and a sign-in lasts a working day, so
-    revoking somebody's access has to reach a tab that is already open."""
+    """A sign-in lasts a working day, so a revocation must reach an open tab."""
     cd = workspace(tmp_path)
     perms = {"alice": "admin"}
     auth = AuthContext(SessionStore(), resolver=FakeResolver(perms), oauth=FakeOAuth(), recheck_seconds=0)
@@ -333,10 +313,7 @@ def hub_ws(tmp_path):
 
 
 def test_a_contributor_cannot_resolve_or_rewrite_somebody_elses_comment_thread(tmp_path):
-    """A comment is writable untagged by anyone, because a thread is
-    something to answer rather than accept. Inside somebody else's thread a
-    `suggest` login may only reply: it may not resolve the thread or rewrite
-    the words of the request."""
+    """Anyone may write a comment untagged, but in another's thread a `suggest` login may only reply."""
     cd, ws = hub_ws(tmp_path)
     ws.submit([
         {"kind": K.BLOCK_ADD, "target": {"bid": "c1"},
@@ -369,10 +346,7 @@ def test_a_contributor_cannot_resolve_or_rewrite_somebody_elses_comment_thread(t
 
 
 def test_a_revoked_collaborator_recorded_as_none_is_not_a_suggester(tmp_path):
-    """`auth.session` writes `none` to the tracked table on revocation, and
-    `none` may write nothing, not even what a suggester may. Their session is
-    gone, but an inbox line drained after the revocation, and a clone
-    validating their pull request's logs, both go through the policy."""
+    """`none` may write nothing, for an inbox line drained after revocation and for log validation alike."""
     cd = tmp_path / ".codoc"
     cd.mkdir()
     (cd / "config.json").write_text(json.dumps({"roles": {"human:gh:eve": "none"}}))
@@ -390,10 +364,7 @@ def test_a_revoked_collaborator_recorded_as_none_is_not_a_suggester(tmp_path):
 
 
 def test_a_revoked_collaborators_open_stream_stops_carrying_the_tree(tmp_path):
-    """A stream is a long-lived read of the whole tree, so `/api/events`
-    re-checks the role while it runs: a collaborator taken off the repository
-    stops receiving projections, although the browser would reopen the tab's
-    stream by itself."""
+    """`/api/events` re-checks the role while it runs, though the browser would reopen the stream itself."""
     import asyncio
 
     from codoc.serve.auth import NONE, record_role
@@ -422,8 +393,7 @@ def test_a_revoked_collaborators_open_stream_stops_carrying_the_tree(tmp_path):
 
 
 def test_one_message_may_not_carry_an_unbounded_number_of_submissions(tmp_path):
-    """The rate limit counts requests, and one POST is one request however
-    much it carries, so a POST may carry at most `MAX_SUBS` submissions."""
+    """The rate limit counts requests, so one POST carries at most `MAX_SUBS` submissions."""
     from codoc.serve.app import MAX_SUBS
     cd = workspace(tmp_path)
     c = TestClient(build_app(str(cd)))

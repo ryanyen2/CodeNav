@@ -7,20 +7,24 @@ from pathlib import Path
 import pytest
 
 from codoc.calculus import ops as K
-from codoc.calculus.derive import phase
+from codoc.calculus.derive import export_markdown, phase
 from codoc.calculus.doc import PARAGRAPH
-from codoc.calculus.derive import export_markdown
 from codoc.calculus.ids import START
 from codoc.calculus.text import BOLD, LINK, SUGGEST_DEL
 from codoc.daemon.daemon import Daemon
 from codoc.index.changes import ChangeSet
 from codoc.loops.realize import directive
 from codoc.workspace import Roles, Workspace
-from codoc.workspace import log as L
 from codoc.workspace import inbox as I
+from codoc.workspace import log as L
 from codoc.workspace.clock import Clock, fmt
 from codoc.workspace.inbox import Submission
 from tests.helpers import H, T, refs, seed, seed_loop, write_roles, ws_paragraph
+
+
+def _as(table: dict):
+    """A drain identity naming each client's actor from ``table``."""
+    return lambda client, _codoc_dir: table.get(client)
 
 
 def test_session_log_is_written_validated_and_rebuilt(tmp_path):
@@ -35,14 +39,13 @@ def test_session_log_is_written_validated_and_rebuilt(tmp_path):
     assert ws2.store.blocks["p1"].text().live_text() == "Retries once."
     assert ws2.store.state_fingerprint() == ws.store.state_fingerprint()
     assert ws2.session != ws.session
-    # A second session continues the same tree; both files replay together.
     ws2.submit([{"kind": K.TEXT_INSERT, "target": {"bid": "p1", "path": "text"},
                  "payload": {"after": list(ws2.store.blocks["p1"].text().last_live_ref()), "text": " Then gives up."}}],
                actor="human:local")
     ws2.close()
     ws3 = Workspace(tmp_path / ".codoc")
     assert ws3.store.blocks["p1"].text().live_text() == "Retries once. Then gives up."
-    assert len(L.list_sessions(tmp_path / ".codoc")) == 2   # ws3 wrote nothing, so it left no file
+    assert len(L.list_sessions(tmp_path / ".codoc")) == 2
 
 
 def test_tampered_log_is_skipped_whole_and_reported(tmp_path):
@@ -52,12 +55,12 @@ def test_tampered_log_is_skipped_whole_and_reported(tmp_path):
     path = L.list_sessions(tmp_path / ".codoc")[0]
     lines = path.read_text().splitlines()
     d = json.loads(lines[2])
-    d["id"] = d["id"].rsplit(":", 1)[0] + ":9"   # out of sequence
+    d["id"] = d["id"].rsplit(":", 1)[0] + ":9"
     lines[2] = json.dumps(d)
     path.write_text("\n".join(lines) + "\n")
     ws2 = Workspace(tmp_path / ".codoc")
     assert ws2.problems and "out of sequence" in ws2.problems[0].reason
-    assert "h1" not in ws2.store.blocks   # nothing from that file applied
+    assert "h1" not in ws2.store.blocks
 
 
 def test_inbox_drain_is_idempotent_and_stamps_actor(tmp_path):
@@ -67,38 +70,34 @@ def test_inbox_drain_is_idempotent_and_stamps_actor(tmp_path):
         Submission(cid="c1", kind=K.TEXT_INSERT, target={"bid": "p1", "path": "text"},
                    payload={"after": list(ws.store.blocks["p1"].text().last_live_ref()), "text": " More."}),
     ])
-    done = ws.drain_inbox({"ide": "human:local"})
+    done = ws.drain_inbox(_as({"ide": "human:local"}))
     assert len(done) == 1 and done[0].actor == "human:local" and done[0].conflict is None
     assert ws.store.blocks["p1"].text().live_text() == "Retries once. More."
-    # Resubmitting the same client id applies nothing.
     I.submit(tmp_path / ".codoc", "ide", [Submission(cid="c1", kind=K.TEXT_INSERT, target={"bid": "p1", "path": "text"},
                                                        payload={"after": START, "text": "X"})])
-    assert ws.drain_inbox({"ide": "human:local"}) == []
-    # An unknown client is ignored.
+    assert ws.drain_inbox(_as({"ide": "human:local"})) == []
     I.submit(tmp_path / ".codoc", "stranger", [Submission(cid="z", kind=K.BLOCK_DELETE, target={"bid": "h1"}, payload={})])
-    assert ws.drain_inbox({"ide": "human:local"}) == []
+    assert ws.drain_inbox(_as({"ide": "human:local"})) == []
     assert ws.store.blocks["h1"].live
     ws.close()
 
 
 def test_a_new_session_reads_the_inbox_where_the_last_one_stopped(tmp_path):
-    """The consumed offset is remembered, so a restart does not re-read every
-    submission ever made — which is what lets the ack file be trimmed at all."""
+    """The drained offset stands in for the trimmed ack file."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed(ws, bind=False)
     I.submit(cd, "ide", [Submission(cid="c1", kind=K.TEXT_INSERT, target={"bid": "p1", "path": "text"},
                                     payload={"after": list(ws.store.blocks["p1"].text().last_live_ref()), "text": " More."})])
-    assert len(ws.drain_inbox({"ide": "human:local"})) == 1
+    assert len(ws.drain_inbox(_as({"ide": "human:local"}))) == 1
     ws.close()
-    # The ack that made the drain idempotent is gone; the offset stands in for it.
     (cd / "inbox" / "ide.ack.jsonl").write_text("", encoding="utf-8")
     ws2 = Workspace(cd)
-    assert ws2.drain_inbox({"ide": "human:local"}) == []
+    assert ws2.drain_inbox(_as({"ide": "human:local"})) == []
     assert ws2.store.blocks["p1"].text().live_text() == "Retries once. More."
     I.submit(cd, "ide", [Submission(cid="c2", kind=K.TEXT_INSERT, target={"bid": "p1", "path": "text"},
                                     payload={"after": "START", "text": "New. "})])
-    assert len(ws2.drain_inbox({"ide": "human:local"})) == 1
+    assert len(ws2.drain_inbox(_as({"ide": "human:local"}))) == 1
     assert ws2.store.blocks["p1"].text().live_text() == "New. Retries once. More."
     ws2.close()
 
@@ -117,17 +116,14 @@ def test_suggest_role_writes_only_plans(tmp_path):
 
 
 def test_ingest_through_workspace_lands_on_trunk_or_under_a_plan(tmp_path):
-    """A machine may repair a person's prose on the trunk up to a point; past
-    the gate the same words are a proposal. The gate is in `Workspace.ingest`,
-    which every machine write passes through."""
+    """A machine repairs prose on the trunk up to the gate; past it the same words are a proposal."""
     ws = Workspace(tmp_path / ".codoc")
     seed(ws, actor="loop", bind=False)
     t = ws.store.blocks["p1"].text()
     res, ops = ws.ingest("p1", "text", base_text=t.live_text(), new_md="Retries three times.", actor="loop")
     assert res.refused is None and all(o.plan is None for o in ops)     # its own prose, a small repair
     assert ws.store.blocks["p1"].text().live_text() == "Retries three times."
-    # The same repair to a person's paragraph is a proposal: it deletes a third
-    # of it, and a person's prose is held tighter than the loop's own.
+    # The same repair to a person's paragraph deletes more than their tighter gate allows.
     h = Workspace(tmp_path / "h" / ".codoc")
     seed(h, bind=False)
     res, ops = h.ingest("p1", "text", base_text="Retries once.", new_md="Retries three times.", actor="loop")
@@ -151,8 +147,7 @@ def test_clock_observes_every_replayed_stamp():
     w = c.wall
     c.observe(fmt(w + 1000, 0, "other"))
     assert c.tick() > fmt(w + 999, 0, "zzz")
-    # A peer's fast clock moves ours forward too: the log is the truth, and
-    # an op typed after replaying it must still sort after it.
+    # A peer's fast clock moves ours forward too.
     far = fmt(c.wall + 60 * 60 * 1000, 0, "far")
     c.observe(far)
     assert c.tick() > far
@@ -161,7 +156,7 @@ def test_clock_observes_every_replayed_stamp():
 def test_rebuild_replays_a_far_future_stamp_and_later_ops_anchor_to_it(tmp_path):
     ws = Workspace(tmp_path / ".codoc")
     ws.submit([{"kind": K.BLOCK_ADD, "target": {"bid": "p1"}, "payload": {"kind": PARAGRAPH, "after": START}}], actor="human:local")
-    ws.clock.wall += 60 * 60 * 1000 - 1                       # a peer's fast clock stamped this
+    ws.clock.wall += 60 * 60 * 1000 - 1
     ins = ws.submit([{"kind": K.TEXT_INSERT, "target": {"bid": "p1", "path": "text"}, "payload": {"after": START, "text": "hello"}}], actor="human:local")[0]
     ws.close()
     ws2 = Workspace(tmp_path / ".codoc")
@@ -179,15 +174,13 @@ def test_provisional_anchors_chain_a_typing_batch(tmp_path):
         Submission(cid="t2", kind=K.TEXT_INSERT, target={"bid": "p1", "path": "text"}, payload={"after": ["$cid", "t1", 2], "text": "c"}),
         Submission(cid="t3", kind=K.TEXT_DELETE, target={"bid": "p1", "path": "text"}, payload={"from": ["$cid", "t1", 1], "to": ["$cid", "t2", 0]}),
     ])
-    done = ws.drain_inbox({"ide": "human:local"})
+    done = ws.drain_inbox(_as({"ide": "human:local"}))
     assert [o.conflict for o in done] == [None, None, None]
     assert ws.store.blocks["p1"].text().live_text() == "Retries once. "
 
 
 def test_a_batch_id_another_actor_used_is_not_honoured(tmp_path):
-    """A suggester who read the maintainer's batch id from history.json and
-    names it gets a fresh batch: an undo of the maintainer's batch sends the
-    inverses of the maintainer's ops only. The maintainer goes on in it."""
+    """A suggester naming the maintainer's batch id gets a fresh batch; the maintainer goes on in it."""
     from codoc.calculus.window import history_window
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
@@ -213,7 +206,7 @@ def test_restored_mark_keeps_its_placer_through_rebuild(tmp_path):
                 "payload": {"kind": LINK, "attrs": {"href": "https://a"}, "start": [ins.id, 0], "end": [ins.id, 9], "on": True}}], actor="human:local")
     disp = ws.submit([{"kind": K.TEXT_MARK, "target": {"bid": "p1", "path": "text"},
                        "payload": {"kind": LINK, "attrs": {"href": "https://b"}, "start": [ins.id, 4], "end": [ins.id, 9], "on": True}}], actor="loop")[0]
-    ws.submit([dict(b) for b in disp.inverse], actor="human:local")           # undo, as the person
+    ws.submit([dict(b) for b in disp.inverse], actor="human:local")
     marks = ws.store.blocks["p1"].text().marks
     assert [(m.attrs["href"], m.actor) for m in marks] == [("https://a", "human:local")]
     ws.close()
@@ -288,18 +281,18 @@ def test_torn_and_malformed_inbox_lines(tmp_path):
     d.mkdir(parents=True, exist_ok=True)
     line = json.dumps(Submission(cid="c1", kind=K.TEXT_INSERT, target={"bid": "p1", "path": "text"}, payload={"after": START, "text": "X"}).__dict__)
     (d / "ide.jsonl").write_text(line[:20])
-    assert ws.drain_inbox({"ide": "human:local"}) == []
+    assert ws.drain_inbox(_as({"ide": "human:local"})) == []
     with (d / "ide.jsonl").open("a") as fh:
         fh.write(line[20:] + "\n")
-    assert len(ws.drain_inbox({"ide": "human:local"})) == 1 and T(ws.store, "p1") == "X"
+    assert len(ws.drain_inbox(_as({"ide": "human:local"}))) == 1 and T(ws.store, "p1") == "X"
     bad = json.dumps({"cid": "c2", "kind": K.TEXT_INSERT, "target": None, "payload": {}})
     good = json.dumps({"cid": "c3", "kind": K.TEXT_INSERT, "target": {"bid": "p1", "path": "text"}, "payload": {"after": START, "text": "Y"}})
     with (d / "ide.jsonl").open("a") as fh:
         fh.write(bad + "\n" + good + "\n")
-    assert len(ws.drain_inbox({"ide": "human:local"})) == 1 and T(ws.store, "p1") == "YX"
+    assert len(ws.drain_inbox(_as({"ide": "human:local"}))) == 1 and T(ws.store, "p1") == "YX"
     acks = [json.loads(l) for l in (d / "ide.ack.jsonl").read_text().splitlines()]
     assert [(a["cid"], a["op"] != "", a["conflict"]) for a in acks] == [("c1", True, None), ("c2", False, "target must be an object"), ("c3", True, None)]
-    assert ws.drain_inbox({"ide": "human:local"}) == []          # nothing re-applied
+    assert ws.drain_inbox(_as({"ide": "human:local"})) == []          # nothing re-applied
 
 
 def test_ingest_refuses_a_dead_block_and_a_non_text_path(tmp_path):
@@ -312,7 +305,7 @@ def test_ingest_refuses_a_dead_block_and_a_non_text_path(tmp_path):
     ws.submit([{"kind": K.BLOCK_ADD, "target": {"bid": "p2"}, "payload": {"kind": PARAGRAPH, "after": START}}], actor="human:local")
     res, ops = ws.ingest("p2", "rank", base_text="", new_md="new", actor="loop")
     assert res.refused == "not_text" and ops == []
-    assert all(o.conflict is None for o in ws.store.ops)                   # nothing refused reached the log
+    assert all(o.conflict is None for o in ws.store.ops)
 
 
 def test_deleting_a_bound_heading_detaches_and_undo_reattaches(tmp_path):
@@ -406,10 +399,7 @@ def _fork(tmp_path, name: str, base: Path) -> Path:
 
 
 def test_two_clones_appending_after_the_same_block_merge_without_a_rank_collision(tmp_path):
-    """Given the same set of log files the rebuild is deterministic and every
-    later op still applies. Two clones each append a paragraph after `p1` and
-    compute the same rank; after the merge, the next append after either does
-    not fail."""
+    """Two clones append after `p1` at the same rank; after the merge the next append still applies."""
     base = tmp_path / "base" / ".codoc"
     ws = Workspace(base); seed(ws); ws.close()
     a, b = _fork(tmp_path, "a", base), _fork(tmp_path, "b", base)
@@ -419,8 +409,7 @@ def test_two_clones_appending_after_the_same_block_merge_without_a_rank_collisio
     wb.submit([{"kind": K.BLOCK_ADD, "target": {"bid": "pb"}, "payload": {"kind": PARAGRAPH, "after": "p1"}},
                {"kind": K.TEXT_INSERT, "target": {"bid": "pb", "path": "text"}, "payload": {"after": START, "text": "from b"}}], actor=H)
     wa.close(); wb.close()
-    # git merge: the union of session files
-    for f in L.list_sessions(b):
+    for f in L.list_sessions(b):            # the git merge: the union of session files
         if not (a / "log" / f.name).exists():
             shutil.copy(f, a / "log" / f.name)
     m = Workspace(a)
@@ -434,9 +423,7 @@ def test_two_clones_appending_after_the_same_block_merge_without_a_rank_collisio
 
 
 def test_a_read_only_command_leaves_no_session_file_behind(tmp_path):
-    """`codoc rebuild` and `codoc snapshot` open a writing Workspace and write
-    nothing. A session file is created by its first op, so such a run leaves
-    no log file behind."""
+    """A writing Workspace that writes no op (`codoc rebuild`, `codoc snapshot`) leaves no log file."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws); ws.close()
     n = len(L.list_sessions(cd))
@@ -446,8 +433,7 @@ def test_a_read_only_command_leaves_no_session_file_behind(tmp_path):
 
 
 def test_an_amend_ack_reports_a_refused_rewrite_even_when_another_landed(tmp_path):
-    """One rewrite lands on the trunk and the other is refused because an open
-    plan's words are in its block. The ack names the refusal."""
+    """One rewrite lands and one is refused over an open plan's words: the ack names the refusal."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed_loop(ws)
     ws_paragraph(ws, "p2", "Logs each retry.", after="p1", actor="loop")
@@ -465,8 +451,7 @@ def test_an_amend_ack_reports_a_refused_rewrite_even_when_another_landed(tmp_pat
 
 
 def test_a_suggesters_strike_covers_what_it_names_not_the_chars_it_lists(tmp_path):
-    """A one-character strike that lists every character of the paragraph in
-    `attrs.chars` strikes that one character when accepted."""
+    """A one-character strike listing the whole paragraph in `attrs.chars` strikes one character."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
     r = refs(ws, "p1")
@@ -480,9 +465,7 @@ def test_a_suggesters_strike_covers_what_it_names_not_the_chars_it_lists(tmp_pat
 
 
 def test_a_mark_naming_an_op_that_placed_no_mark_is_the_senders(tmp_path):
-    """A restore keeps the placer it names only when that op is a mark the
-    named actor placed at that clock. Naming the owner's insert does not let
-    the agent's bold read as the owner's."""
+    """Naming the owner's insert as placer does not make the agent's bold the owner's."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
     r = refs(ws, "p1")
@@ -496,8 +479,7 @@ def test_a_mark_naming_an_op_that_placed_no_mark_is_the_senders(tmp_path):
 
 
 def test_undoing_the_removal_of_a_widened_mark_gives_it_back_to_its_placer(tmp_path):
-    """Widening a mark keeps its placer and takes the widener's clock. The undo
-    of its removal is the inverse the applier recorded, so it is honoured."""
+    """The undo of a widened mark's removal is the recorded inverse, so its placer is honoured."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
     r = refs(ws, "p1")
@@ -514,7 +496,7 @@ def test_undoing_the_removal_of_a_widened_mark_gives_it_back_to_its_placer(tmp_p
     ws.apply_submissions([("ide", H, Submission(cid="u1", kind=undo["kind"], target=undo["target"],
                                                payload=undo["payload"]))])
     assert [(m.kind, m.actor) for m in ws.store.blocks["p1"].text().marks] == [(BOLD, "loop")]
-    # The loop removes it; the same undo sent again is the person's bold, not the loop's.
+    # After the loop removes it, the same undo is the person's bold.
     ws.submit([bold(False, 11)], actor="loop")
     ws.apply_submissions([("ide", H, Submission(cid="u2", kind=undo["kind"], target=undo["target"],
                                                payload=undo["payload"]))])
@@ -523,9 +505,8 @@ def test_undoing_the_removal_of_a_widened_mark_gives_it_back_to_its_placer(tmp_p
 
 
 def test_undoing_a_restore_kills_as_the_delete_so_its_undo_still_gives_the_words_back(tmp_path):
-    """A person deletes words, undoes the delete, and undoes that undo: the
-    words die again as the delete killed them, so undoing the delete once more
-    gives them back. Sent by anyone else, the same delete kills as its sender."""
+    """Undoing the undo of a delete kills as the delete did, so undoing the delete again works; from anyone
+    else it kills as its sender."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws)
     r = refs(ws, "p1")
@@ -551,8 +532,7 @@ def test_undoing_a_restore_kills_as_the_delete_so_its_undo_still_gives_the_words
 
 
 def test_a_proposal_is_decided_whole_by_the_applier(tmp_path):
-    """The agent may never see the ack (a busy daemon). Whatever it sees, a
-    proposal that lands nothing leaves no plan; one that lands is one plan."""
+    """A proposal that lands nothing leaves no plan; one that lands is one plan."""
     ws = Workspace(tmp_path / ".codoc"); seed(ws)
 
     def propose(pid: str, text: str):
@@ -565,7 +545,6 @@ def test_a_proposal_is_decided_whole_by_the_applier(tmp_path):
     assert same.status == "unchanged" and "p-same" not in ws.store.open_plans
     changed = propose("p-new", "Retries twice.")
     assert changed.status == "plan:p-new" and ws.store.open_plans["p-new"].ops
-    # A malformed part fails before anything lands, so no half-written plan stays.
     bad = ws.apply_submissions([("agent-claude-code", "agent:claude-code", Submission(
         cid="p-bad", kind="propose", target={"pid": "p-bad"}, payload={
             "kind": "edit", "target": "h1", "note": "", "rewrites": [], "strikes": ["nope"],
@@ -575,8 +554,7 @@ def test_a_proposal_is_decided_whole_by_the_applier(tmp_path):
 
 
 def test_an_old_undo_after_a_verdict_removed_the_mark_is_the_senders_bold(tmp_path):
-    """The loop's bold, removed and restored by H, is then removed by a plan
-    another person accepts. H sending the old undo again bolds the words as H."""
+    """After another person's accepted plan removed the bold, H's old undo bolds the words as H."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd); seed(ws); ws.close()
     write_roles(cd, {"human:other": "owner"})
@@ -620,8 +598,7 @@ def test_only_a_coding_agents_plan_asks_for_a_build(tmp_path):
 
 
 def test_a_machine_ingest_on_the_trunk_never_deletes_an_open_plans_words(tmp_path):
-    """A writer that read the live text and was shown it without the plan's
-    words would delete them on the trunk, so the write is refused."""
+    """A trunk write that would delete an open plan's words is refused."""
     ws = Workspace(tmp_path / ".codoc"); seed_loop(ws)
     pid = ws.open_plan(actor="agent:claude-code", kind="edit", target="p1")
     anchor = list(ws.store.blocks["p1"].text().ref_at(len("Retries once") - 1))
@@ -637,11 +614,8 @@ def test_a_machine_ingest_on_the_trunk_never_deletes_an_open_plans_words(tmp_pat
 @pytest.mark.parametrize("fold_first", [False, True], ids=["restart", "fold, then restart"])
 def test_a_submission_logged_before_its_ack_is_acked_from_the_log_and_not_applied_again(tmp_path, monkeypatch,
                                                                                         fold_first):
-    """The applier stops (SIGTERM from a closing window, or SIGKILL) after it
-    logged a submission's op and before it wrote the ack or the offset. The
-    next workspace to open, a daemon's or the one `codoc snapshot` folds with,
-    finds the submission named in the log and acks it from there, so the words
-    are not typed twice even after the fold archives that log."""
+    """The applier stopped between logging a submission and acking it: the next workspace acks it from the
+    log, even after a fold archived that log."""
     from tests.helpers import fold
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
@@ -654,14 +628,14 @@ def test_a_submission_logged_before_its_ack_is_acked_from_the_log_and_not_applie
         raise SystemExit(0)
     monkeypatch.setattr(I, "ack", stop)
     with pytest.raises(SystemExit):
-        ws.drain_inbox(identity={"ide": H})
+        ws.drain_inbox(_as({"ide": H}))
     monkeypatch.undo()
     typed = ws.store.ops[-1].id
     if fold_first:
         fold(cd)
 
     again = Workspace(cd)
-    again.drain_inbox(identity={"ide": H})
+    again.drain_inbox(_as({"ide": H}))
     assert T(again.store, "p1") == "Retries once before giving up. Typed."
     acks = [json.loads(line) for line in (I.inbox_dir(cd) / "ide.ack.jsonl").read_text().splitlines()]
     assert acks == [{"cid": "k1", "op": typed, "conflict": None}]
@@ -669,10 +643,7 @@ def test_a_submission_logged_before_its_ack_is_acked_from_the_log_and_not_applie
 
 
 def test_the_drain_applies_submissions_in_the_order_they_were_appended(tmp_path):
-    """The person replaces "once." with "twice."; a moment later the agent's
-    amend rewords the same sentence. The person's edit goes first, whatever
-    the inbox names, so the machine gate sees a feature with unsent edits and
-    the agent's words do not land on top of the person's."""
+    """The person's edit, appended first, applies first, so the agent's later amend meets the gate."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed(ws)
@@ -687,14 +658,12 @@ def test_the_drain_applies_submissions_in_the_order_they_were_appended(tmp_path)
         cid="a1", kind="amend", target={"fid": "h1"},
         payload={"rewrites": [{"bid": "p1", "path": "text", "new_md": "Retries once on timeout.",
                                "base_text": "Retries once."}]})])
-    ws.drain_inbox(identity={"ide": H, "agent-claude-code": "agent:claude-code"})
+    ws.drain_inbox(_as({"ide": H, "agent-claude-code": "agent:claude-code"}))
     assert T(ws.store, "p1") == "Retries twice."
     ws.close()
 
 
 def test_the_drain_applies_the_agents_amend_first_when_it_was_appended_first(tmp_path):
-    """The other direction: the order is the append time, not which kind of
-    client wrote the line."""
     import time
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
@@ -704,14 +673,13 @@ def test_the_drain_applies_the_agents_amend_first_when_it_was_appended_first(tmp
     time.sleep(0.01)
     I.submit(cd, "ide", [Submission(cid="i1", kind=K.TEXT_INSERT, target={"bid": "p1", "path": "text"},
                                     payload={"after": "START", "text": "B"})])
-    ops = ws.drain_inbox(identity={"ide": H, "agent-claude-code": "agent:claude-code"})
+    ops = ws.drain_inbox(_as({"ide": H, "agent-claude-code": "agent:claude-code"}))
     assert [o.actor for o in ops] == ["agent:claude-code", H]
     ws.close()
 
 
 def test_a_whole_line_that_is_not_an_op_is_reported_and_never_cut(tmp_path):
-    """A torn tail is a last line that does not parse. A line that parses was
-    written whole: the file is reported and skipped, and nothing rewrites it."""
+    """A line that parses was written whole: the file is skipped, never cut."""
     from codoc.workspace.log import read_session, truncate_torn
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
@@ -726,23 +694,20 @@ def test_a_whole_line_that_is_not_an_op_is_reported_and_never_cut(tmp_path):
 
 
 def test_a_client_cannot_say_another_actor_set_a_bindings_hashes(tmp_path):
-    """`set_by` tells the reflect pass whether the loop already reviewed the
-    code under a binding. An agent's refresh is set by the agent, whatever its
-    payload claims."""
+    """An agent's refresh is set by the agent, whatever its payload claims."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     seed_loop(ws)
     I.submit(cd, "agent-claude-code", [Submission(cid="r1", kind=K.BIND_REFRESH, target={"fid": "h1"}, payload={
         "symbol": "c.py::send", "fingerprint": "f9", "types_hash": "t1", "set_by": "loop"})])
-    ws.drain_inbox(identity={"agent-claude-code": "agent:claude-code"})
+    ws.drain_inbox(_as({"agent-claude-code": "agent:claude-code"}))
     assert ws.store.bindings["c.py::send"].set_by == "agent:claude-code"
     ws.close()
 
 
 def test_undoing_a_kind_change_takes_the_bindings_back_as_the_block_kept_them(tmp_path):
-    """The undo of a heading made a paragraph names the symbols to take back;
-    their hashes and setter come from the block, so a client cannot say the
-    loop set them, and a fold keeps the same setter."""
+    """Undoing a heading's kind change takes its bindings' hashes and setter from the block, not the
+    client, and a fold keeps them."""
     from codoc.calculus.doc import HEADING
     from codoc.workspace.snapshot import write_snapshot
     cd = tmp_path / ".codoc"
@@ -753,12 +718,12 @@ def test_undoing_a_kind_change_takes_the_bindings_back_as_the_block_kept_them(tm
     ident = {"editor": H}
     I.submit(cd, "editor", [Submission(cid="k1", kind=K.BLOCK_SET, target={"bid": "h1", "path": "kind"},
                                        payload={"value": PARAGRAPH})])
-    ws.drain_inbox(identity=ident)
+    ws.drain_inbox(_as(ident))
     assert "c.py::send" not in ws.store.bindings
     I.submit(cd, "editor", [Submission(cid="k2", kind=K.BLOCK_SET, target={"bid": "h1", "path": "kind"}, payload={
         "value": HEADING, "level": 1, "bindings": [{"fid": "h1", "symbol": "c.py::send", "fingerprint": "f9",
                                                     "types_hash": "t9", "set_by": "loop"}]})])
-    ws.drain_inbox(identity=ident)
+    ws.drain_inbox(_as(ident))
     back = ws.store.bindings["c.py::send"]
     assert (back.fingerprint, back.types_hash, back.set_by) == ("f2", "t1", "agent:claude-code")
     fp = ws.store.state_fingerprint()
@@ -768,10 +733,7 @@ def test_undoing_a_kind_change_takes_the_bindings_back_as_the_block_kept_them(tm
 
 
 def test_a_contributor_cannot_dress_an_attach_as_a_loop_refresh(tmp_path):
-    """A hub client's attach claims the loop set the hashes and carries a
-    refresh's `prev_*`. A contributor's is refused outright: bindings are not
-    theirs to write. A maintainer's is recorded as set by the maintainer, with
-    none of the refresh fields it named."""
+    """A contributor's attach is refused; a maintainer's is set by them, without the refresh fields."""
     cd = tmp_path / ".codoc"
     ws = Workspace(cd)
     write_roles(cd, {"human:gh:bob": "maintainer"})
@@ -790,20 +752,15 @@ def test_a_contributor_cannot_dress_an_attach_as_a_loop_refresh(tmp_path):
     ws.close()
 
 
-
 def test_an_old_undo_of_a_restore_kills_nothing_in_another_persons_name(tmp_path):
-    """Alice restores Bob's delete and undoes that; Bob then takes his own
-    delete back. Alice resending her old undo is her own delete now: the
-    words do not die as Bob's."""
-    from codoc.workspace.inbox import Submission as Sub
-    from tests.helpers import H, T, refs, seed
+    """After Bob takes his own delete back, Alice's stale undo of her restore kills as Alice."""
     ws = Workspace(tmp_path / ".codoc")
     seed(ws)
     r = refs(ws, "p1")
 
     def send(cid, b, actor):
-        return ws.apply_submissions([("ide", actor, Sub(cid=cid, kind=b["kind"], target=b["target"],
-                                                        payload=b["payload"]))])[0]
+        return ws.apply_submissions([("ide", actor, Submission(cid=cid, kind=b["kind"], target=b["target"],
+                                                               payload=b["payload"]))])[0]
     d = ws.submit([{"kind": K.TEXT_DELETE, "target": {"bid": "p1", "path": "text"},
                     "payload": {"from": list(r[0]), "to": list(r[7])}}], actor="human:b")[0]
     send("a1", d.inverse[0], H)

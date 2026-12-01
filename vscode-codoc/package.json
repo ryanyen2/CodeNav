@@ -2,7 +2,7 @@
   "name": "codoc",
   "displayName": "codoc",
   "description": "The editor for a codoc tree: the intent of a codebase as a document, kept in step with the code.",
-  "version": "0.2.18",
+  "version": "0.3.0",
   "publisher": "codoc",
   "license": "MIT",
   "repository": {
@@ -71,6 +71,14 @@
       {
         "command": "codoc.replace",
         "title": "codoc: Replace in Tree"
+      },
+      {
+        "command": "codoc.toggleOutline",
+        "title": "codoc: Show or Hide the Outline"
+      },
+      {
+        "command": "codoc.goTo",
+        "title": "codoc: Go to a Feature"
       }
     ],
     "keybindings": [
@@ -78,13 +86,37 @@
         "command": "codoc.find",
         "key": "ctrl+f",
         "mac": "cmd+f",
-        "when": "activeCustomEditorId == 'codoc.tree-editor'"
+        "when": "activeCustomEditorId == 'codoc.tree-editor' && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus && !inQuickOpen"
       },
       {
         "command": "codoc.replace",
         "key": "ctrl+h",
         "mac": "cmd+alt+f",
-        "when": "activeCustomEditorId == 'codoc.tree-editor'"
+        "when": "activeCustomEditorId == 'codoc.tree-editor' && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus && !inQuickOpen"
+      },
+      {
+        "command": "codoc.toggleOutline",
+        "key": "ctrl+\\",
+        "mac": "cmd+\\",
+        "when": "activeCustomEditorId == 'codoc.tree-editor' && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus && !inQuickOpen"
+      },
+      {
+        "command": "codoc.goTo",
+        "key": "ctrl+shift+o",
+        "mac": "cmd+shift+o",
+        "when": "activeCustomEditorId == 'codoc.tree-editor' && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus && !inQuickOpen"
+      },
+      {
+        "command": "codoc.pageKey",
+        "key": "ctrl+k",
+        "mac": "cmd+k",
+        "when": "activeCustomEditorId == 'codoc.tree-editor' && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus && !inQuickOpen"
+      },
+      {
+        "command": "codoc.pageKey",
+        "key": "ctrl+b",
+        "mac": "cmd+b",
+        "when": "activeCustomEditorId == 'codoc.tree-editor' && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus && !inQuickOpen"
       }
     ],
     "configuration": {

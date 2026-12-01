@@ -1,23 +1,13 @@
 /**
- * shadow.ts: a block's live characters with their identities.
- *
- * The store's truth for a field, as the editor last saw it, advanced by the
- * editor's own unacked ops. It answers the one question recording needs: which
- * character identity sits at live offset i. Offsets are Unicode scalars, the
- * unit `k` counts in; the caller converts from UTF-16 positions.
- *
- * Provisional refs (`['$cid', cid, k]`) name characters this client inserted
- * before the daemon acked; `resolve(cid, opId)` rewrites them once it has.
+ * A block's live characters with their identities: the store's field as last seen, advanced by
+ * this page's unacked ops. Offsets are Unicode scalars; `resolve` makes provisional refs real.
  */
 import { type Anchor, type CharRef, START, isProvisional, nfc, refEq, scalars } from './projection';
 
-/** A run of consecutive characters one op minted: `[op, k0, len]`, or
- *  `['$cid', cid, k0, len]` for this client's unacked insert. */
+/** Consecutive characters one op minted: `[op, k0, len]`, or `['$cid', cid, k0, len]` while unacked. */
 export type Segment = [op: string, k0: number, len: number] | ['$cid', cid: string, k0: number, len: number];
 
-/** Character identities as the segment list a `text.delete` names. A delete
- *  by segments kills exactly these characters, never a word another actor put
- *  between them that the page has not seen. */
+/** Refs as `text.delete` segments: kills exactly these characters, never unseen words between them. */
 export function segmentsOf(refs: readonly CharRef[]): Segment[] {
     const out: Segment[] = [];
     for (const r of refs) {
@@ -72,8 +62,7 @@ export class Shadow {
         return this.refs.findIndex(x => refEq(x, r));
     }
 
-    /** Record a local insert: `text` after offset `at`, minted by client op
-     *  `cid`. The text is NFC, as the applier will record it. */
+    /** Record a local insert of `text` (as NFC) after offset `at`, minted by client op `cid`. */
     insert(at: number, text: string, cid: string): void {
         const cs = scalars(nfc(text));
         const refs: CharRef[] = cs.map((_c, k) => ['$cid', cid, k]);

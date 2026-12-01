@@ -1,15 +1,8 @@
 """Hybrid logical clock (docs/concurrency.md, Clock).
 
-An HLC string is ``"<wall ms:020d>-<logical:020d>-<node>"`` so lexicographic
-order is the clock's total order in Python and JavaScript alike. The
-clock advances past every stamp it observes, which is what keeps an op typed
-after a pull later than the characters it anchors to, whatever the machine's
-wall clock says.
-
-Only the applier stamps ``at``: a client submission carries none, and a log on
-disk is the truth, so there is nothing to refuse at replay. A peer's fast clock
-therefore moves this clock forward too; the order stays total and consistent,
-which is the property the calculus needs.
+``"<wall ms:020d>-<logical:020d>-<node>"``, so string order is the clock's total order in Python and
+JavaScript alike. Only the applier stamps ``at``; it advances past every stamp it replays, a peer's fast
+clock included, so an op typed after a pull sorts after what it anchors to.
 """
 from __future__ import annotations
 

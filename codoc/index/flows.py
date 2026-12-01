@@ -1,9 +1,5 @@
-"""Where work enters the package and where it goes.
-
-Pure graph work over the in-memory ``Graph``. The organization pass reads
-these paths so the top level of the tree can follow the route a request takes
-rather than grouping whatever calls whatever most often.
-"""
+"""Where work enters the package and where it goes: call paths the organization pass reads, so the top
+of the tree can follow the route a request takes."""
 from __future__ import annotations
 
 from collections import Counter
@@ -44,18 +40,17 @@ def _files_touched(path: list[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
-def entry_symbols(graph: Graph, exported: set[str]) -> list[str]:
-    """Public symbols nothing inside the package calls, plus what ``__init__``
-    files export."""
-    out, indeg, seen = _adjacency(graph)
+def entry_symbols(adjacency, exported: set[str]) -> list[str]:
+    """Public symbols nothing inside the package calls, plus what ``__init__`` files export."""
+    out, indeg, seen = adjacency
     unreached = {s for s in seen if indeg[s] == 0 and s in out}
     return sorted(s for s in (unreached | exported) if _is_public(s))
 
 
-def dominant_path(adjacency, entry: str, max_depth: int = MAX_DEPTH) -> list[str]:
+def dominant_path(adjacency, entry: str) -> list[str]:
     out, _, _ = adjacency
     path, visited, cur = [entry], {entry}, entry
-    for _ in range(max_depth - 1):
+    for _ in range(MAX_DEPTH - 1):
         nexts = [d for d in dict.fromkeys(out.get(cur, [])) if d not in visited]
         if not nexts:
             break
@@ -65,9 +60,9 @@ def dominant_path(adjacency, entry: str, max_depth: int = MAX_DEPTH) -> list[str
     return path
 
 
-def flows(graph: Graph, exported: set[str], limit: int = MAX_FLOWS) -> list[list[str]]:
+def flows(graph: Graph, exported: set[str]) -> list[list[str]]:
     adj = _adjacency(graph)
-    cands = [dominant_path(adj, e) for e in entry_symbols(graph, exported)]
+    cands = [dominant_path(adj, e) for e in entry_symbols(adj, exported)]
     scored = [(p, _files_touched(p)) for p in cands if len(p) >= MIN_PATH]
     scored = [(p, f) for p, f in scored if len(f) >= 2]
     scored.sort(key=lambda it: (-len(it[1]), -len(it[0]), it[0][0]))
@@ -78,10 +73,10 @@ def flows(graph: Graph, exported: set[str], limit: int = MAX_FLOWS) -> list[list
             continue
         shapes.add(f)
         chosen.append(p)
-        if len(chosen) >= limit:
+        if len(chosen) >= MAX_FLOWS:
             break
     return chosen
 
 
-def flow_lines(graph: Graph, exported: set[str], limit: int = MAX_FLOWS) -> list[str]:
-    return [" → ".join(p) for p in flows(graph, exported, limit)]
+def flow_lines(graph: Graph, exported: set[str]) -> list[str]:
+    return [" → ".join(p) for p in flows(graph, exported)]

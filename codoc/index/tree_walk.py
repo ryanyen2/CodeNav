@@ -1,12 +1,8 @@
-"""One tree-sitter walk over a chunk that yields its two identity hashes.
-
-``walk`` returns a ``WalkResult`` with:
-  fingerprint:    SHA-256 of the whitespace-normalized token stream, comments
-                  stripped: the chunk's content, wherever it sits.
-  types_hash:     SHA-256 of the node-type sequence: the chunk's shape, whatever
-                  its identifiers are called.
-"""
+"""The two identity hashes of a chunk, from one tree-sitter walk: ``fingerprint`` (its tokens, whitespace
+and comments dropped: its content wherever it sits) and ``types_hash`` (its node types: its shape whatever
+its names)."""
 from __future__ import annotations
+
 import hashlib
 from dataclasses import dataclass
 
@@ -29,56 +25,32 @@ _IDENTIFIER_LIKE = frozenset({
 })
 
 
-def walk(source: str, adapter=None) -> WalkResult:
-    """Walk a source snippet and return both identity signals."""
+def walk(source: str, adapter) -> WalkResult:
     tokens: list[str] = []
     types: list[str] = []
-
-    if adapter is not None:
-        comment_kinds: frozenset[str] = frozenset(
-            getattr(adapter, "comment_node_kinds", ())
-        ) | _COMMENT_TYPES
-        try:
-            tree = adapter.parse(source)
-            _walk_tree(tree.root_node, comment_kinds, source.encode("utf-8"), tokens, types)
-        except Exception:
-            # Fallback: split on whitespace for tokens; no type sequence.
-            tokens = source.split()
-            types = []
-    else:
+    try:
+        tree = adapter.parse(source)
+        _walk_tree(tree.root_node, frozenset(adapter.comment_node_kinds) | _COMMENT_TYPES,
+                   source.encode("utf-8"), tokens, types)
+    except Exception:
         tokens = source.split()
         types = []
-
     return WalkResult(
         fingerprint=hashlib.sha256(" ".join(tokens).encode()).hexdigest(),
         types_hash=hashlib.sha256(" ".join(types).encode()).hexdigest(),
     )
 
 
-def _walk_tree(
-    node,
-    comment_kinds: frozenset[str],
-    source_bytes: bytes,
-    tokens: list[str],
-    types: list[str],
-) -> None:
-    """Depth-first traversal collecting tokens and node types."""
+def _walk_tree(node, comment_kinds: frozenset[str], source_bytes: bytes, tokens: list[str],
+               types: list[str]) -> None:
     if node.type in comment_kinds:
         return
     if node.child_count == 0:
-        # Leaf node: grab token text.
-        text = source_bytes[node.start_byte:node.end_byte].decode(
-            "utf-8", errors="replace"
-        ).strip()
+        text = source_bytes[node.start_byte:node.end_byte].decode("utf-8", errors="replace").strip()
         if text:
             tokens.append(text)
-        # Collect type for the types sequence.
-        if node.type not in _IDENTIFIER_LIKE:
-            types.append(node.type)
-        else:
-            types.append(f"<{node.type}>")
+        types.append(node.type if node.type not in _IDENTIFIER_LIKE else f"<{node.type}>")
     else:
-        # Internal node: record type in types sequence, recurse.
         types.append(f"({node.type}")
         for child in node.children:
             _walk_tree(child, comment_kinds, source_bytes, tokens, types)

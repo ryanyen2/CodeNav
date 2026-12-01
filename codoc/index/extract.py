@@ -1,18 +1,6 @@
-"""Extract dependency edges from indexed chunk rows.
-
-``extract_edges`` reads every row; ``extract_edges_for_changed`` re-reads only
-the rows of changed files. ``Graph`` holds the result.
-
-Edge kinds:
-  contain:   from the nesting in a symbol's name (f.py::MyClass.method → f.py::MyClass)
-  call:      function/method call site
-  import:    import statement
-  inherit:   base class in class definition
-  type_ref:  type annotation reference
-
-internal=1 means the dst_symbol was resolved to a known project symbol;
-internal=0 keeps the edge for display but traversal follows internal=1 only.
-"""
+"""Dependency edges from indexed chunk rows: ``contain`` (from symbol nesting), ``call``, ``import``,
+``inherit``, ``type_ref``. ``internal=1`` when the target resolved to a project symbol; traversal follows
+only those."""
 from __future__ import annotations
 
 from codoc.index.lang import EXTENSIONS, detect_language, get_adapter
@@ -20,7 +8,7 @@ from codoc.index.reader import ChunkRow
 
 
 def _file_to_module(file: str) -> str:
-    """"requests/models.py" → "requests.models" """
+    """``requests/models.py`` → ``requests.models``"""
     m = file.replace("\\", "/")
     for ext in EXTENSIONS:
         if m.endswith(ext):
@@ -30,12 +18,7 @@ def _file_to_module(file: str) -> str:
 
 
 def _build_indices(rows: list[ChunkRow]) -> tuple[dict[str, list[ChunkRow]], dict[str, str]]:
-    """Lookup tables for reference resolution.
-
-    Returns:
-        by_leaf        – {leaf_name → [ChunkRow]}  (leaf = last dotted part after ::)
-        file_to_module – {file → dotted_module_path}
-    """
+    """``{leaf name → rows}`` and ``{file → dotted module}``."""
     by_leaf: dict[str, list[ChunkRow]] = {}
     file_to_module: dict[str, str] = {}
 
@@ -55,14 +38,8 @@ def _resolve(
     by_leaf: dict[str, list[ChunkRow]],
     file_to_module: dict[str, str],
 ) -> ChunkRow | None:
-    """Resolve a qualified_name to a project ChunkRow, or None if external/unresolvable.
-
-    Resolution order:
-    1. Strip self/cls/super prefix (method calls).
-    2. Leaf-name lookup, preferring the same file.
-    3. Module-prefix match for dotted names.
-    4. First project candidate (best guess).
-    """
+    """The project row ``qualified_name`` names, or None: by leaf name, preferring the same file, then a
+    module-prefix match, then the first candidate."""
     parts = qualified_name.split(".")
     if parts and parts[0] in {"self", "cls", "super"}:
         parts = parts[1:]
@@ -70,7 +47,6 @@ def _resolve(
         return None
 
     leaf = parts[-1]
-    # Skip dunder names, very short tokens, numeric literals
     if not leaf or leaf.startswith("__") or len(leaf) <= 1 or leaf.isdigit():
         return None
 
@@ -78,7 +54,6 @@ def _resolve(
     if not candidates:
         return None
 
-    # Same-file preference
     same_file = [c for c in candidates if c.file == src_file]
     if same_file:
         return same_file[0]
@@ -86,7 +61,6 @@ def _resolve(
     if len(candidates) == 1:
         return candidates[0]
 
-    # Module-prefix match for dotted names like "requests.models.Response"
     if len(parts) > 1:
         module_path = ".".join(parts[:-1]).lstrip(".")
         for c in candidates:
@@ -98,10 +72,7 @@ def _resolve(
 
 
 def _contain_edges(rows: list[ChunkRow]) -> list[dict]:
-    """Contain edges from the nesting in a symbol's name.
-
-    "auth.py::MyClass.login" → src=MyClass.login, dst=MyClass (contain)
-    """
+    """``auth.py::MyClass.login`` contained in ``auth.py::MyClass``."""
     edges = []
     for row in rows:
         if "::" not in row.symbol:
@@ -137,7 +108,7 @@ def _ref_edges_for_rows(
             continue
         try:
             adapter = get_adapter(lang)
-            refs = adapter.references_in_chunk(row.source, row.file)
+            refs = adapter.references_in_chunk(row.source)
         except Exception:
             continue
 
@@ -171,18 +142,14 @@ def _ref_edges_for_rows(
 
 
 def extract_edges(rows: list[ChunkRow]) -> list[dict]:
-    """Full extraction: contain edges + reference edges for all rows."""
-    by_leaf, file_to_module = _build_indices(rows)
-    edges = _contain_edges(rows)
-    edges.extend(_ref_edges_for_rows(rows, by_leaf, file_to_module))
-    return edges
+    return extract_edges_for_changed(rows, rows)
 
 
 def extract_edges_for_changed(
     changed_rows: list[ChunkRow],
     all_rows: list[ChunkRow],
 ) -> list[dict]:
-    """Incremental: re-extract only changed rows, resolving against the full symbol table."""
+    """The edges of ``changed_rows``, resolved against all rows."""
     by_leaf, file_to_module = _build_indices(all_rows)
     edges = _contain_edges(changed_rows)
     edges.extend(_ref_edges_for_rows(changed_rows, by_leaf, file_to_module))

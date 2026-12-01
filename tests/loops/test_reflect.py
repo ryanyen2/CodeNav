@@ -2,9 +2,8 @@
 import pytest
 
 from codoc.calculus import ops as K
-from codoc.calculus.derive import description, markdown, phase, plan_claims, title
+from codoc.calculus.derive import description, export_markdown, markdown, phase, plan_claims, title
 from codoc.calculus.doc import HEADING, PARAGRAPH
-from codoc.calculus.derive import export_markdown
 from codoc.calculus.ids import START
 from codoc.calculus.text import BOLD
 from codoc.index.changes import ChangeSet
@@ -15,10 +14,7 @@ from tests.helpers import chunk, H, handoff, md_of, seed, seed_loop, T
 
 
 def test_a_malformed_attach_does_not_make_a_feature_one_that_lost_its_code(tmp_path):
-    """`reflect._emptied` proposes deleting a feature that had code and has
-    none now. A `bind.attach` that conflicts adds nothing to `bound_once`, so
-    a malformed attach does not make a feature look like one that lost its
-    code."""
+    """A conflicting ``bind.attach`` adds nothing to ``bound_once``."""
     from codoc.loops.reflect import _emptied
     ws = Workspace(tmp_path / ".codoc")
     ws.submit([
@@ -47,8 +43,7 @@ def test_deterministic_maintenance_needs_no_llm(tmp_path):
 
 
 def test_a_binding_is_keyed_by_its_symbol_alone(tmp_path):
-    """The bind op names only the symbol. The index's chunk finds the binding
-    by its symbol path, and a cite in the prose names the same key."""
+    """The bind op, the index's chunk and a cite in the prose all name the same symbol key."""
     from codoc.calculus.inline_md import parse
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)
@@ -79,6 +74,27 @@ def test_llm_amend_is_block_keyed_and_small_repairs_land_on_trunk(tmp_path):
     assert phase(ws.store, "h1") == "synced"
 
 
+def test_a_note_lands_in_the_margin_on_the_trunk_and_the_next_pass_sees_it(tmp_path):
+    ws = Workspace(tmp_path / ".codoc")
+    seed_loop(ws)
+    note = {"kind": "note", "feature_id": "f1", "id": "f1.1", "text": "Backs off 200 ms between tries.",
+            "rationale": "notes the back-off"}
+    seen: list = []
+
+    def propose(changes, subtree, titles, **kw):
+        seen.append(next(e for e in subtree if e["id"] == "f1").get("notes"))
+        return [note]
+
+    before = description(ws.store, "h1")
+    r = reflect(ws, ChangeSet(modified=[chunk("c.py::send", "f3", "t1")]), Graph(), propose=propose)
+    assert not r.plans and not r.refused
+    assert description(ws.store, "h1") == before                  # the prose is untouched
+    assert [b.content["scope"] for b in ws.store.body("h1") if b.kind == "comment"] == ["note"]
+    r = reflect(ws, ChangeSet(modified=[chunk("c.py::send", "f4", "t1")]), Graph(), propose=propose)
+    assert seen == [None, [{"id": "f1.1", "text": "Backs off 200 ms between tries."}]]   # by alias, as shown
+    assert [c for c in r.refused if "already noted" in c[1]]
+
+
 def test_large_rewrite_and_held_feature_become_plans(tmp_path):
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)
@@ -87,7 +103,7 @@ def test_large_rewrite_and_held_feature_become_plans(tmp_path):
     assert len(r.plans) == 1
     assert [c.stage for c in plan_claims(ws.store, "h1")] and phase(ws.store, "h1") == "proposed"
     assert "Retries once" in description(ws.store, "h1")          # live shows both; the plan is gray
-    # Reject it; the human then types (unsent ink) and a small repair must become a plan too.
+    # Reject it; once the person types (unsent ink), even a small repair becomes a plan.
     ws.submit([{"kind": K.PLAN_REJECT, "target": {"pid": r.plans[0]}, "payload": {}}], actor="human:local")
     t = ws.store.blocks["p1"].text()
     ws.submit([{"kind": K.TEXT_INSERT, "target": {"bid": "p1", "path": "text"}, "payload": {"after": list(t.last_live_ref()), "text": " Fix this."}}],
@@ -114,7 +130,6 @@ def test_add_node_is_a_plan_with_its_bindings_and_coverage_net(tmp_path):
     assert title(ws.store, plan.target) == "Storage"
     assert ws.store.bindings["s.py::save"].feature == plan.target
     assert any(ws.store.by_id[i].kind == K.BIND_ATTACH for i in plan.ops)   # the binding is part of the proposal
-    # Accept: the node's words keep the loop as author and it is now a real feature.
     ws.submit([{"kind": K.PLAN_ACCEPT, "target": {"pid": plan.id}, "payload": {}}], actor="human:local")
     assert phase(ws.store, plan.target) == "synced"
     assert description(ws.store, plan.target) == "Saves and loads state."
@@ -133,8 +148,7 @@ def test_emptied_feature_becomes_delete_plan_and_accept_deletes(tmp_path):
 
 
 def test_a_feature_emptied_while_the_person_typed_is_proposed_on_the_next_pass(tmp_path):
-    """The delete proposal is state-based: held once, offered later, and never
-    a second time once the person has answered it."""
+    """Held once, offered later, and never again once answered."""
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)
     t = ws.store.blocks["p1"].text()
@@ -143,8 +157,7 @@ def test_a_feature_emptied_while_the_person_typed_is_proposed_on_the_next_pass(t
     r = reflect(ws, ChangeSet(removed=[chunk("c.py::send", "f1", "t1")]), Graph(), propose=lambda *a, **k: [])
     assert r.auto["detach"] == 1 and r.plans == []             # the person is mid-thought
     assert phase(ws.store, "h1") == "edited"
-    # The person hands off and, since no bound symbol is left to move, marks it
-    # done by hand (`codoc done`): the feature is no longer held.
+    # With no bound symbol left to move, the person hands off and marks it done by hand.
     handoff(ws, "h1", actor="human:local")
     ws.submit([{"kind": K.FEATURE_REALIZED, "target": {"fid": "h1"}, "payload": {}}], actor="human:local")
     assert phase(ws.store, "h1") == "synced"
@@ -157,10 +170,7 @@ def test_a_feature_emptied_while_the_person_typed_is_proposed_on_the_next_pass(t
 
 
 def test_a_symbol_an_open_plan_borrowed_does_not_make_its_owner_look_emptied(tmp_path):
-    """A plan's `bind.attach` applies at once and displaces the prior owner
-    (I8). An agent proposing a new feature that takes h1's only symbol leaves
-    h1 with no binding, but h1 is not proposed for deletion while that plan is
-    open. Rejecting the agent's plan gives the symbol back."""
+    """A plan's ``bind.attach`` displaces h1's only symbol (I8); rejecting it gives the symbol back."""
     from codoc.loops.reflect import _emptied
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)
@@ -252,9 +262,7 @@ def test_held_amend_that_unbolds_keeps_the_bold_in_the_rejected_view_and_export(
 
 
 def test_emptied_covers_a_feature_whose_last_binding_was_displaced(tmp_path):
-    """`_emptied` reads state: any live feature that once had code and has
-    none now. A feature whose only symbol was attached to another feature (I8
-    displacement) has none and never saw a `bind.detach`."""
+    """A feature whose only symbol was displaced (I8) never saw a ``bind.detach`` and is still empty."""
     from codoc.loops.reflect import _emptied
     ws = Workspace(tmp_path / ".codoc"); seed(ws)
     ws.submit([{"kind": K.BLOCK_ADD, "target": {"bid": "h2"}, "payload": {"kind": HEADING, "level": 1, "after": "p1"}},
@@ -266,9 +274,7 @@ def test_emptied_covers_a_feature_whose_last_binding_was_displaced(tmp_path):
 
 
 def test_amend_lands_one_plan_when_the_second_block_flips_the_gate(tmp_path):
-    """One amend is one plan. Block 1 is a repair small enough for the trunk;
-    block 2 rewrites a person's paragraph past the gate. Both ride under one
-    plan and nothing lands on the trunk."""
+    """A small repair and a person's paragraph rewritten past the gate ride under one plan."""
     from codoc.loops.edits import Compiler
     from codoc.loops.reflect import ReflectResult, _land, _Pass
     ws = Workspace(tmp_path / ".codoc"); seed(ws)
@@ -286,11 +292,7 @@ def test_amend_lands_one_plan_when_the_second_block_flips_the_gate(tmp_path):
 
 
 def test_the_loop_reads_its_own_open_plan_and_adds_to_it(tmp_path):
-    """The loop reads a feature with its own open plan's words, so the next
-    pass over the same code does not propose the same block again, and a
-    further repair there, a new block or a rewording of the plan's own words,
-    joins that plan: one verdict takes all of it. A rewording of the trunk's
-    words still lands on the trunk."""
+    """A further repair joins the loop's open plan and nothing is proposed twice; a trunk rewording stays."""
     from codoc.loops.context import description_blocks
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)
@@ -328,9 +330,7 @@ def test_the_loop_reads_its_own_open_plan_and_adds_to_it(tmp_path):
 
 
 def test_the_model_sees_aliases_and_its_aliases_are_mapped_back(tmp_path):
-    """The pass shows `f1` and `f1.1`, never a block id, and compiles an answer
-    in those names against the real ids. An alias that names nothing is a
-    recorded refusal."""
+    """An alias that names nothing is a recorded refusal."""
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)
     shown = []
@@ -383,11 +383,7 @@ def test_the_reflect_line_reports_what_its_calls_cost(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("build", [False, True])
 def test_the_loop_does_not_propose_again_what_an_answer_to_a_hand_off_proposes(tmp_path, build):
-    """An agent's amend that answers a hand-off became a plan (the feature was
-    queued). The pass after its session reads the feature with that plan's words
-    in, so it has nothing left to propose and opens no second plan. A build plan
-    (`codoc_propose`) comes before its code, so the loop does not read its words
-    as built."""
+    """The loop reads a hand-off's answering plan as built, but not a ``codoc_propose`` build plan."""
     from codoc.calculus.derive import open_plans_on
     from codoc.loops.edits import Compiler
     ws = Workspace(tmp_path / ".codoc")
@@ -412,11 +408,7 @@ def test_the_loop_does_not_propose_again_what_an_answer_to_a_hand_off_proposes(t
 
 
 def test_code_an_agent_bound_is_still_judged_and_then_counts_as_described(tmp_path):
-    """The agent's codoc_reflect refreshed `c.py::send` to its new code and
-    attached a new `c.py::retry`, both citing the hand-off. The pass after the
-    session still shows both to the model: the agent's binding says whose code
-    it is, not that the prose fits it. The pass's refresh then records that the
-    loop has described them, so the same code reported again asks nothing."""
+    """An agent's binding says whose code it is, not that the prose fits, so the model still judges it."""
     ws = Workspace(tmp_path / ".codoc")
     seed_loop(ws)
     asked = handoff(ws, "h1", actor=H, asked="retry with backoff")

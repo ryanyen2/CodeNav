@@ -27,7 +27,8 @@ Block      := { id, kind, rank, ranked_by, level, content, added_by, added_plan?
                 dead_in?, detached?, prior?, void? }
 content    := { field: Text | JSON }        which fields are Text is fixed by the kind
 Text       := { segs: Seg[], marks: Mark[] }       segs in document order, live and dead
-Seg        := { op, k0, chars, actor, at, plan?, dead?, dead_actor?, dead_at? }
+Seg        := { op, k0, chars, actor, at, plan?, dead?, dead_actor?, dead_at?, redead?, redead_at? }
+                                            redead: the op that killed them again as `dead` (a redo), and when
 Mark       := { kind, attrs, start: CharRef, end: CharRef, actor, op, at }     end is inclusive
 
 Binding    := { feature: BlockId, symbol, fingerprint, types_hash, set_by }      keyed by symbol, `file::symbol_path`
@@ -49,6 +50,7 @@ Plan       := { id, actor,                  actor: who opened it
 Watermarks := { handoff: Frontier,          the ops the person has handed to the agent
                 realized: Frontier,         the ops a realization has settled
                 handoffs: OpId[],           the hand-off ops, oldest first; the last holds the person's words
+                handoff_covers: {OpId: Frontier},  what each hand-off in force covered (a fold keeps it)
                 code_at,                    clock of the newest bind op that moved the feature's code (moved_code)
                 realized_at }               clock of the newest feature.realized
 
@@ -106,7 +108,7 @@ Op         := { id, at, actor,              set by the applier; actor from the c
 | `screenshot` | plugin | `caption` | `asset` (required) | yes | yes |
 | `url` | plugin | `caption` | `url` (required), `status`, `fetched`, `title`, `excerpt`, `attempted_at` | yes | yes |
 | `pdf` | plugin | `caption` | `ref` (required), `status`, `extracted`, `pages`, `excerpt`, `attempted_at` | yes | yes |
-| `comment` | plugin | `body` | `thread` (required), `anchor` (required), `anchor_text`, `scope: code \| both`, `status: open \| resolved` | no | no |
+| `comment` | plugin | `body` | `thread` (required), `anchor` (required), `anchor_text`, `scope: code \| both \| note`, `status: open \| resolved` | no | no |
 
 - A heading or prose block holds one line of inline text (bold, code, link, cite).
   `ingest` refuses a newline there: a line break is a new block.
@@ -431,7 +433,9 @@ the symbol: a realization settles on these.
   them from `subset` and the plan, and a reopen undoes the ones the store recorded on
   the plan's current verdict, so a replay recomputes every effect and a log cannot add one.
 - `feature.handoff` needs a heading, live or dead, sets `handoff` to
-  `union(handoff, covers)` and appends the op to `handoffs`. `covers` defaults to the
+  `union(handoff, covers)`, appends the op to `handoffs` and records its `covers` in
+  `handoff_covers`; its undo takes both out again. It conflicts `group` when the
+  heading is a group (section 8, Phase); its restore form never does. `covers` defaults to the
   store's frontier at apply, which includes the ops earlier in the same batch. Its restore
   form `{restore, undoes}` sets `handoff` back and drops the hand-off op `undoes` names: the
   one case in which a watermark shrinks (I9). The restore's inverse is a new hand-off
@@ -494,6 +498,7 @@ Codes are stable identifiers. A conflicted op changes nothing.
 | `not_current_verdict` | reopen | `by` is not the plan's current verdict: someone reopened and decided it again since. |
 | `verdict_folded` | reopen | A snapshot folded the verdict, its steps and the plan's ops. |
 | `nothing_queued` | `feature.realized` | No hand-off is waiting. |
+| `group` | `feature.handoff` | The heading is a group (section 8, Phase): structure, not a request. |
 
 ## 6. Content as ops
 
@@ -695,11 +700,11 @@ the store.
 | `description(f, mode)` | The prose and source blocks of `body(f)` after the heading, as block Markdown. |
 | `attribution(field)` | The live segments as offset runs `{start, end, actor, at, plan, op, k0}`. Merged where adjacent runs share actor and plan, for display; unmerged for the editor, where `(op, k0 + i)` is the identity of character `i`. |
 | `block_written_by(b)` | `human` when a person wrote any live character of the block, else the actor of the newest live segment; an open plan's words are left out. |
-| `ink(f)` | Untagged live segments a person minted on the in-flow blocks of `body(f)`, outside `realized`: `sent` when inside `handoff`, else `unsent`. |
+| `ink(f)` | Untagged live segments a person minted on the in-flow blocks of `body(f)`, outside `realized`: `sent` when inside `handoff`, else `unsent`. Empty for a group (Phase, below). |
 | `ground(f)` | What the loop did since the person last engaged. `since` is the newest clock of a character the person minted or killed, or a mark they placed. A live untagged loop segment is `added` and a segment the loop killed is `removed`, when its clock is after `since` and its op is outside `handoff`. Empty for a feature with no hand-off and no trace of a person. |
 | `plan_claims(f)` | Tagged live runs of open plans (`open`); for each `suggest_del` of an open plan, the characters it lists that are still live, as spans (`removed`): what accepting it kills, so a word typed inside the struck range since is not among them; then `mark_claims(f)`. An accepted plan's words claim nothing. |
 | `mark_claims(f)` | `suggest_mark` records of open plans (`marked`, `unmarked`). |
-| `removals(f)` | What a person removed from the in-flow blocks of `body(f)` with an op outside `realized`: each dead segment they killed, zero-width at its live offset, then each block of `removed_body(f)` they deleted that held document words. `sent` inside `handoff`, else `unsent`. A plan's own words that one of its own ops killed are not a removal: that is the plan getting smaller. A removal a verdict made counts only when the verdict adopted its plan and the words were not the plan's own; it is then the removal of the person who accepted. Read from the plans, which name their verdicts and ops, so a fold keeps it. |
+| `removals(f)` | What a person removed from the in-flow blocks of `body(f)` with an op outside `realized`: each dead segment they killed, zero-width at its live offset, then each block of `removed_body(f)` they deleted that held document words. `sent` inside `handoff`, else `unsent`. A plan's own words that one of its own ops killed are not a removal: that is the plan getting smaller. Nor are a person's own words they took back (untagged characters that person minted, that no hand-off asked for before they were removed: the op that minted them is outside `handoff`, or no entry of `handoff_covers` covers the minting op without covering the op that killed them, `redead` when set), and a deleted block counts only when it held words other than those: typing a word and deleting it before any hand-off, a typo fixed before the hand-off that later covers both, the non-breaking space a browser types and then swaps for a plain one, or the `#`s the editor deletes when `## ` makes a block a heading, is the edit getting smaller. Words handed off and then deleted are a removal, and so are another person's. A removal a verdict made counts only when the verdict adopted its plan and the words were not the plan's own; it is then the removal of the person who accepted. Read from the plans, which name their verdicts and ops, so a fold keeps it. Empty for a group. |
 | `editors(f)` | The actors of `unsent` ink and `unsent` removals. |
 | `open_plans_on(f)` | Offered plans that target a block of `body(f)` or have an applied op recorded on one. |
 | `offered_plans()` | Open plans a person can see, which are the ones offered for a verdict: one whose target is null or live, and one whose target is dead but whose words or proposal records are still live on a live block (it wrote into another feature). Every plan `plan_claims` draws is offered. A plan with nothing left on the page stays open, is not offered, and comes back with its target. |
@@ -712,7 +717,7 @@ the store.
 | `history_window(n)` | The timeline: the applied ops among the last `n` (200 as published). Per op: `blocks`, the text of each Text field of each block it touched as it read right after the op (`{bid: {field: text}}`), its recorded inverse, the blocks it took off or put on the page, and the ranks, kinds and levels it displaced; plus what was true entering the window. Computed by un-applying the window backwards on clones of the live fields, by character identity. |
 | `dead_cites` | `cite` marks whose `symbol` no binding has. |
 | `export` | `block_spec` of every live block in `rejected` mode, written with heading ids (`export_markdown`). |
-| `projection` | `{store, head, frontier, blocks, phases, editors, plans, in_flight, kinds, bindings, claims}`. `kinds` maps each plugin kind registered in this checkout to the layout it gives a new block, so an editor pasting a `codoc:<kind>` fence without `$layout` splits its fields as the applier would. `store` names the store instance and changes on every rebuild; `head` is comparable only under one `store`. Each plan carries `hands_off`: the features accepting it hands off (`accept_handoffs`: a plan that `asks_for_code`). A block entry is `{id, kind, level, rank, head, fields}`, plus `layout` for a kind that is not builtin, so an editor without the kind can draw it. A Text field is `{text, runs, spans}` in `live` mode, with unmerged runs and the document's own marks. `plans` is `offered_plans()`. `in_flight` is `in_flight()`. `editors` maps each `edited` feature to `editors(f)`; the editor's ⌘S hands off only the features that list the viewer. `bindings` is `{by_feature: {f: [symbol]}}`. `claims` maps each feature to `ink`, `plan_claims` and `ground`, each `{bid, path, start, end, channel, stage, actor, text, plan}`: everything the editor draws on the prose, which draws only the viewer's own ink. |
+| `projection` | `{store, head, frontier, blocks, phases, editors, plans, in_flight, kinds, bindings, claims}`. `kinds` maps each plugin kind registered in this checkout to the layout it gives a new block, so an editor pasting a `codoc:<kind>` fence without `$layout` splits its fields as the applier would. `store` names the store instance and changes on every rebuild; `head` is comparable only under one `store`. Each plan carries `hands_off`: the features accepting it hands off (`accept_handoffs`: a plan that `asks_for_code`), groups left out, since their hand-off is refused. A block entry is `{id, kind, level, rank, head, fields}`, plus `layout` for a kind that is not builtin, so an editor without the kind can draw it. A Text field is `{text, runs, spans}` in `live` mode, with unmerged runs and the document's own marks. `plans` is `offered_plans()`. `in_flight` is `in_flight()`. `editors` maps each `edited` feature to `editors(f)`; the editor's ⌘S hands off only the features that list the viewer. `bindings` is `{by_feature: {f: [symbol]}}`. `claims` maps each feature to `ink`, `removals`, `plan_claims` and `ground`, each `{bid, path, start, end, channel, stage, actor, text, plan}`, plus `symbol` on a plan's proposed `cite`: everything the editor draws on the prose, each person's words and removals by their actor. |
 | `state_fingerprint` | Blocks with text and marks, bindings, plans, watermarks. Equal fingerprints mean the same document. |
 
 ### Phase
@@ -721,7 +726,7 @@ the store.
 
 | phase | holds when |
 |---|---|
-| `edited` | `ink(f)` or `removals(f)` has an `unsent` claim. Changing a block's kind, level or place is layout and does not count. |
+| `edited` | `ink(f)` or `removals(f)` has an `unsent` claim. Changing a block's kind, level or place is layout and does not count, and neither does a person deleting their own unsent words. A group is never `edited`. |
 | `realizing` | `f` is queued and a realize pass holds the lease: `status.json` says `realizing`, and the process the lease names is alive and the lease was last renewed (its `renewed` field) within the last hour, or, when it names none, within the last 300 seconds. The lease is the one input from outside the store. |
 | `queued` | `f` is queued and has at least one binding. |
 | `planned` | `f` is queued and has no binding. |
@@ -732,19 +737,47 @@ the store.
 `edited`, `queued` and `planned` are the held phases: a machine may not write the trunk of
 a held feature.
 
+A **group** is a live heading with a child heading (the next live heading is deeper) and
+no bindings of its own (`Store.is_group`): a heading that groups features, such as a theme
+the bootstrap adds or one a person types above features and indents them under. Grouping
+is structure, not a request. A person's words in a group's title or description are
+recorded as anywhere else, with their author in `attribution` and their ops in `history`,
+but they are not pending intent: `ink(f)` and `removals(f)` are empty, so the group is not
+`edited`, is not in the projection's `editors`, and carries no human claims. A
+`feature.handoff` naming a group conflicts `group`, so no agent is asked to build it, and
+`accept_handoffs` leaves groups out. The refusal is judged when the hand-off arrives: a
+feature handed off while it was a leaf stays queued when it gains a child, and the undo of
+that hand-off still applies. A group that loses its last child or gains a binding is a
+feature again, and the words a person wrote in it that no hand-off covers are `unsent`.
+
 ### Cache keys
 
-The store advances three counters, each to the position after the op that moved it:
+The store advances two counters, each to the position after the op that moved it:
 
 - `block_head[b]` on any applied op that touched block `b`;
-- `structural_head` on `block.add`, `split`, `merge`, `move`, `delete`, `restore`, and a
-  `block.set` of `kind` or `level`;
 - `plans_head` on an applied `plan.open`, `plan.accept`, `plan.reject` or `plan.reopen`.
 
 A projection entry may be cached on `block_head[b]`, and an export spec on
-`(block_head[b], plans_head)`. A per-feature view (phase, claims) may be cached on
-`(structural_head, the largest block_head in body(f), plans_head, whether f is realizing)`.
-A publish from a cold cache and one from a warm cache write the same bytes.
+`(block_head[b], plans_head)`. A per-feature view (phase, editors, claims) may be cached on
+
+- the ids of `body(f)` in order, which say which blocks the feature reads;
+- the largest `block_head` over them, since an op that changes a block's text, marks,
+  kind, watermark or bindings touches it (a feature's watermark and bindings are on its
+  heading);
+- the largest `block_head` over `store.removed[f]`, the blocks that died in `f`'s
+  description, which `removals(f)` reads wherever they sit now (a restore that revives one
+  into another feature's body changes no block of `f`);
+- whether the next live heading is deeper than `f`, which with `f`'s bindings says whether
+  `f` is a group;
+- `plans_head` and the ids of `offered_plans()`, since `open_plans_on(f)` reads which plans
+  are offered, and a plan whose target is dead stops being offered when a person deletes its
+  last words on the page, in another feature;
+- whether `f` is realizing.
+
+Where a feature sits is not in it: that is layout, so a move, a Tab or a split elsewhere
+re-derives only the features whose body, removed blocks or group status it
+changed. A publish from a cold cache and one from a warm cache write the same bytes.
+`history_window` is recomputed on every publish, since undo reads it right after an edit.
 
 ## 9. Invariants
 

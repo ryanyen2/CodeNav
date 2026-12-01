@@ -1,21 +1,8 @@
-"""Session logs: the truth (docs/concurrency.md, Files and Replay).
+"""Session logs, the truth (docs/concurrency.md, Files, Sessions and Replay).
 
-Layout under ``<repo>/.codoc``, all tracked:
-
-    log/<session>.jsonl          one file per applier session
-    log/snapshot-<hlc>.jsonl     a folded state plus the frontier it folded
-    log/archive/                 logs folded into a snapshot; replay does not read them
-
-A session log has one writer, the applier that opened the session (the daemon,
-or a writer applying with no daemon), and is only appended to. Its first line
-is a header ``{"header": 1, "session": …, "opened": <hlc>}``; every later line
-is one op as recorded (canonical payload, inverse, conflict), plus ``sub``
-when the op answers a client submission.
-
-``read_session`` validates before returning anything: header present, ids of
-the form ``<session>:<seq>`` with ``seq`` strictly increasing from 1, ``at``
-well-formed and non-decreasing. A file that fails is reported and skipped
-whole; a partial read would put the store in a state no log describes.
+``log/<session>.jsonl`` has one writer and is only appended to: a header ``{"header": 1, "session": …,
+"opened": <hlc>}``, then one recorded op per line (plus ``sub`` when it answers a client submission).
+``log/snapshot-<hlc>.jsonl`` is a folded state; ``log/archive/`` holds what a fold covered.
 """
 from __future__ import annotations
 
@@ -44,7 +31,6 @@ class SessionFile:
     ops: list[Op]
     problems: list[LogProblem] = field(default_factory=list)
     torn_tail: int | None = None       # byte offset of an unreadable last line; the prefix is kept
-    # (client, cid) -> the first op logged for that submission
     subs: dict[tuple[str, str], str] = field(default_factory=dict)
 
     @property
@@ -56,9 +42,10 @@ def log_dir(codoc_dir: str | Path) -> Path:
     return Path(codoc_dir) / LOG_DIR
 
 
-# ── reading ──────────────────────────────────────────────────────────────────
-
 def read_session(path: str | Path) -> SessionFile:
+    """Read and validate a session file: header, ids ``<session>:<seq>`` with seq 1, 2, …, clocks
+    well-formed and non-decreasing. A file that fails is skipped whole, since a partial read is a state no
+    log describes; only a torn last line keeps its prefix."""
     path = Path(path)
     problems: list[LogProblem] = []
     ops: list[Op] = []
@@ -86,15 +73,13 @@ def read_session(path: str | Path) -> SessionFile:
         except json.JSONDecodeError as e:
             problems.append(LogProblem(str(path), n, f"unreadable line: {e}"))
             if k == len(body) - 1:
-                # A crash mid-write left a torn last line: the prefix is a
-                # state the applier was in, so it stays; the caller truncates.
+                # A crash mid-write: the prefix is a state the applier was in; the caller truncates.
                 torn = len("\n".join(lines[:n - 1]).encode("utf-8")) + (1 if n > 1 else 0)
             break
         try:
             op = Op.from_json(d)
         except (KeyError, TypeError, AttributeError) as e:
-            # A whole line that is not an op was written, not torn: the file is
-            # reported and skipped, never cut.
+            # A whole line that is not an op was written, not torn: skip the file, never cut it.
             problems.append(LogProblem(str(path), n, f"not an op: {e!r}"))
             break
         sess, _, seq = op.id.rpartition(":")
@@ -116,8 +101,7 @@ def read_session(path: str | Path) -> SessionFile:
 
 
 def truncate_torn(f: SessionFile) -> bool:
-    """Cut a torn last line off a session file so every later rebuild agrees
-    with this one. Returns whether anything was cut."""
+    """Cut a torn last line so every later rebuild agrees with this one; whether anything was cut."""
     if f.torn_tail is None:
         return False
     with f.path.open("r+b") as fh:
@@ -134,8 +118,7 @@ def list_sessions(codoc_dir: str | Path) -> list[Path]:
 
 
 def list_archived(codoc_dir: str | Path) -> list[Path]:
-    """The session files a fold moved aside. Nothing reads them in the ordinary
-    case (that is what folding them means), but a merge of two folds has to."""
+    """The session files a fold moved aside; only a merge of two folds reads them."""
     d = log_dir(codoc_dir) / ARCHIVE_DIR
     return sorted(d.glob("*.jsonl")) if d.is_dir() else []
 
@@ -148,8 +131,7 @@ def list_snapshots(codoc_dir: str | Path) -> list[Path]:
 
 
 def replay_order(files: list[SessionFile], exclude: dict | None = None) -> list[Op]:
-    """All ops from the given sessions in ``(at, session, seq)`` order, skipping
-    those inside ``exclude`` (a snapshot's frontier)."""
+    """All ops in ``(at, session, seq)`` order, skipping those inside ``exclude`` (a snapshot's frontier)."""
     out: list[tuple[str, str, int, Op]] = []
     for f in files:
         for op in f.ops:
@@ -161,16 +143,12 @@ def replay_order(files: list[SessionFile], exclude: dict | None = None) -> list[
     return [t[3] for t in out]
 
 
-# ── writing ──────────────────────────────────────────────────────────────────
-
 class SessionWriter:
-    """Append-only writer for one session log, held by the applier that
-    opened the session until it rotates or exits.
+    """Append-only writer for one session log.
 
-    The file appears on the first op, not on open: log files are tracked, and
-    ``codoc rebuild`` and ``codoc snapshot`` each open a writing workspace and
-    write nothing, which would otherwise leave a header-only file for git to
-    carry."""
+    The file appears on the first op, not on open: ``codoc rebuild`` and ``codoc snapshot`` open a writing
+    workspace and write nothing, and a header-only file would be tracked.
+    """
 
     def __init__(self, codoc_dir: str | Path, session: str, opened: str) -> None:
         self.dir = log_dir(codoc_dir)
@@ -189,8 +167,7 @@ class SessionWriter:
         return self._fh
 
     def append(self, op: Op, sub: tuple[str, str] | None = None) -> None:
-        """Write one op to the OS; ``sync`` makes a batch durable. ``sub`` is
-        the ``(client, cid)`` of the submission the op answers."""
+        """Write one op to the OS (``sync`` makes a batch durable); ``sub`` is the ``(client, cid)`` it answers."""
         rec = op.to_json()
         if sub is not None:
             rec["sub"] = list(sub)
@@ -203,11 +180,8 @@ class SessionWriter:
             os.fsync(self._fh.fileno())
 
     def intact(self) -> bool:
-        """Whether ``path`` still names the file this writer appends to. Git
-        removes or replaces files under it (``stash -u``, ``clean``, a
-        checkout, a discard, a fold that archived it), and an op appended to
-        the old handle would reach no rebuild. True before the first op: there
-        is no file to lose."""
+        """Whether ``path`` still names the open file. Git (``stash -u``, ``clean``, a checkout) or a fold
+        can take it, and an op appended to the old handle would reach no rebuild."""
         if self._fh is None:
             return True
         try:

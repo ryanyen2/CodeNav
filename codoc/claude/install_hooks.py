@@ -1,33 +1,8 @@
-"""Install the Claude Code integration into a repository, for this machine.
+"""Install the Claude Code integration into a repository, for this machine: hooks, MCP
+registration, skill and ``/codoc:*`` commands (docs/architecture.md, 2. The coding agent).
 
-Called by ``codoc init`` and ``codoc install-hooks``; each person runs it once
-after cloning. The hooks name this machine's interpreter, so they go in the
-untracked ``<root>/.claude/settings.local.json``, with a permission rule that
-allows every ``mcp__codoc__*`` tool (a headless ``claude -p`` is otherwise
-denied each one). The MCP server is registered at Claude Code's local scope
-(``claude mcp add --scope local``, which keeps it in ``~/.claude.json`` under
-this project). The skill and the ``/codoc:*`` commands are copied into
-``<root>/.claude/skills/`` and ``<root>/.claude/commands/``, which may be shared.
-
-An older install wrote the hooks into the tracked ``.claude/settings.json`` and
-the server into the tracked ``.mcp.json``; codoc's own entries there are
-removed (the server only once the local registration succeeds) and everything
-else is left. A file codoc edits that does not parse, or holds the wrong type
-where codoc writes, stops the install before anything is written; null counts
-as absent.
-
-Merging: for each hook event an entry whose command runs the codoc hook is
-replaced by the fresh one; other entries and other keys are untouched, so
-installing twice changes nothing and an entry from an older install is upgraded.
-
-Which codoc runs: the hooks and the MCP server run ``<sys.executable> -m
-<module>``, the interpreter running the install (the hook template says
-``python``). That interpreter, started in the project root without this
-process's ``PYTHONPATH``, may import a different codoc: one installed in the
-same environment, when this one runs from a checkout. Then the hook commands
-and the server's registration set ``PYTHONPATH`` to the directory that holds
-this codoc.
-"""
+Reinstalling replaces codoc's own entries and leaves every other one; a file that does
+not parse, or has the wrong type where codoc writes, stops the install before any write."""
 from __future__ import annotations
 
 import json
@@ -43,8 +18,7 @@ from codoc.claude.autorealize import find_claude
 from codoc.llm.prompt import load_prompt
 from codoc.workspace.layout import atomic_write
 
-# The module the installed hook commands run, and the path it had before; an
-# entry naming either is ours to replace.
+# The hook module, and its older path: an entry naming either is ours to replace.
 _HOOK_MODULES = ("codoc.claude.hook", "codoc.agent.hook")
 MCP_ALLOW = "mcp__codoc__*"
 LOCAL_SETTINGS = ".claude/settings.local.json"
@@ -63,9 +37,8 @@ def _load_plugin_hooks() -> dict:
 
 
 def _pythonpath(root_dir: str) -> str | None:
-    """The directory that holds the codoc running this install, when this
-    interpreter, started in ``root_dir`` without ``PYTHONPATH``, would import
-    another codoc or none; else None."""
+    """The directory holding this codoc when the interpreter, started in ``root_dir``
+    without ``PYTHONPATH``, would import another codoc or none; else None."""
     here = Path(codoc.__file__).resolve().parent
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     run = subprocess.run([sys.executable, "-c", "import codoc; print(codoc.__file__)"], cwd=root_dir, env=env,
@@ -75,8 +48,7 @@ def _pythonpath(root_dir: str) -> str | None:
 
 
 def _resolve_hooks(hooks_data: dict, pythonpath: str | None) -> dict:
-    """The template with ``python`` in every hook command replaced by
-    sys.executable, after ``PYTHONPATH=…`` when ``pythonpath`` is given."""
+    """The template with each command's ``python`` replaced by sys.executable (and ``PYTHONPATH=…``)."""
     run = (f"PYTHONPATH={shlex.quote(pythonpath)} " if pythonpath else "") + shlex.quote(sys.executable)
     resolved = json.loads(json.dumps(hooks_data))
     for entries in resolved.get("hooks", {}).values():
@@ -88,8 +60,7 @@ def _resolve_hooks(hooks_data: dict, pythonpath: str | None) -> dict:
 
 
 def _is_codoc_entry(entry) -> bool:
-    """An entry whose command runs the codoc hook. Anything else is the
-    person's and is kept as it is, whatever its shape."""
+    """An entry whose command runs the codoc hook; anything else is the person's, whatever its shape."""
     hooks = entry.get("hooks") if isinstance(entry, dict) else None
     return isinstance(hooks, list) and any(
         isinstance(h, dict) and isinstance(h.get("command"), str) and any(m in h["command"] for m in _HOOK_MODULES)
@@ -101,9 +72,8 @@ def _stop(path: Path, why: str):
 
 
 def _read_json(path: Path) -> dict:
-    """The object in ``path``, or {} when there is no file. A file that does
-    not parse stops the install: rewriting it would lose what it holds, and
-    Claude Code keeps the person's permission approvals in settings.local.json."""
+    """The object in ``path``, or {} when absent. One that does not parse stops the install:
+    rewriting it would lose the person's permission approvals Claude Code keeps there."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -118,8 +88,7 @@ def _read_json(path: Path) -> dict:
 
 
 def _field(data: dict, key: str, kind: type, path: Path):
-    """``data[key]``, or an empty ``kind`` when it is absent or null. Another
-    type stops the install."""
+    """``data[key]``, or an empty ``kind`` when absent or null; another type stops the install."""
     value = data.get(key)
     if value is None:
         return kind()
@@ -144,18 +113,14 @@ def _strip_hooks(hooks: dict, path: Path) -> dict:
 
 
 def install_mcp(root_dir: str, pythonpath: str | None = None) -> str | None:
-    """Register the codoc MCP server, ``<sys.executable> -m codoc.mcp.server``,
-    at Claude Code's local scope for the project at ``root_dir``, with
-    ``pythonpath`` in its environment when given. Returns None when done, else
-    why not and the command to run once ``claude`` is on PATH."""
+    """Register the codoc MCP server at Claude Code's local scope; None when done, else why not and the command."""
     env = ["-e", f"PYTHONPATH={pythonpath}"] if pythonpath else []
     add = ["claude", "mcp", "add", "--scope", "local", "codoc", *env, "--", sys.executable, "-m", "codoc.mcp.server"]
     claude = find_claude()
     if claude is None:
         return f"`claude` is not on PATH, so the MCP server is not registered. Run in {root_dir}: {shlex.join(add)}"
     cwd = str(Path(root_dir).resolve())
-    # `add` refuses a name that is already registered at that scope, and a
-    # stale entry may name another interpreter: replace it.
+    # `add` refuses a registered name, and a stale entry may name another interpreter.
     subprocess.run([claude, "mcp", "remove", "--scope", "local", "codoc"], cwd=cwd, capture_output=True, timeout=60)
     run = subprocess.run([claude, *add[1:]], cwd=cwd, capture_output=True, text=True, timeout=60)
     if run.returncode != 0:
@@ -164,9 +129,10 @@ def install_mcp(root_dir: str, pythonpath: str | None = None) -> str | None:
 
 
 def _ignore_local_settings(root: Path) -> None:
-    """Claude Code keeps settings.local.json out of git only when it created
-    the file itself, so add it to .gitignore unless git already ignores it.
-    ``check-ignore`` exits 1 for a path not ignored (128 outside a repo)."""
+    """Add settings.local.json to .gitignore unless git ignores it already.
+
+    Claude Code ignores it only when it created the file. ``check-ignore`` exits 1 for a
+    path not ignored (128 outside a repo)."""
     if subprocess.run(["git", "-C", str(root), "check-ignore", "-q", LOCAL_SETTINGS],
                       capture_output=True, timeout=30).returncode != 1:
         return
@@ -176,8 +142,7 @@ def _ignore_local_settings(root: Path) -> None:
 
 
 def _save_or_remove(path: Path, data: dict, key: str, value: dict) -> None:
-    """``data`` with ``key`` set to ``value``, or without it when ``value`` is
-    empty; a file left with nothing in it is removed."""
+    """Write ``data`` with ``key`` set to ``value`` (dropped when empty); remove a file left empty."""
     data = {**data, key: value} if value else {k: v for k, v in data.items() if k != key}
     if data:
         _write_json(path, data)
@@ -186,14 +151,13 @@ def _save_or_remove(path: Path, data: dict, key: str, value: dict) -> None:
 
 
 def install_hooks(root_dir: str, *, say=lambda _msg: None) -> list[str]:
-    """Install the hooks, the MCP permission and registration, the skill and
-    the commands into ``<root_dir>``. Safe to call again. ``say`` is told what
-    could not be done. Returns the slash commands installed (``["/codoc:ask", …]``)."""
+    """Install everything into ``<root_dir>``, idempotently; returns the slash commands installed.
+
+    ``say`` is told what could not be done."""
     root = Path(root_dir)
     local, shared, mcp = root / LOCAL_SETTINGS, root / ".claude" / "settings.json", root / ".mcp.json"
 
-    # Every file codoc edits is read before any is written, so one that does
-    # not fit stops the install with nothing changed.
+    # Read every file before writing any, so one that does not fit changes nothing.
     settings, tracked, mcp_json = _read_json(local), _read_json(shared), _read_json(mcp)
     hooks = _strip_hooks(_field(settings, "hooks", dict, local), local)
     perms = _field(settings, "permissions", dict, local)
@@ -210,7 +174,6 @@ def install_hooks(root_dir: str, *, say=lambda _msg: None) -> list[str]:
     settings["permissions"] = {**perms, "allow": allow if MCP_ALLOW in allow else [*allow, MCP_ALLOW]}
     _write_json(local, settings)
     _ignore_local_settings(root)
-    # An older install's hooks in the tracked settings.json.
     if tracked_kept != tracked_hooks:
         _save_or_remove(shared, tracked, "hooks", tracked_kept)
 
@@ -223,8 +186,7 @@ def install_hooks(root_dir: str, *, say=lambda _msg: None) -> list[str]:
                        skill_src.read_text(encoding="utf-8"))
         skill_dest.write_text(skill, encoding="utf-8")
 
-    # 3. The commands, keeping subdirectories so `.claude/commands/codoc/plan.md`
-    #    is the namespaced `/codoc:plan`.
+    # 3. The commands; `commands/codoc/plan.md` is the namespaced `/codoc:plan`.
     cmd_src_dir = _plugin_dir() / "commands"
     installed_cmds: list[str] = []
     if cmd_src_dir.is_dir():
@@ -235,8 +197,7 @@ def install_hooks(root_dir: str, *, say=lambda _msg: None) -> list[str]:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(cmd.read_text(encoding="utf-8"), encoding="utf-8")
             installed_cmds.append("/" + ":".join(list(rel.parts[:-1]) + [rel.stem]))
-        # Drop installed codoc commands that the plugin no longer ships, such
-        # as `sync.md`, which became `realize.md`.
+        # Drop installed codoc commands the plugin no longer ships.
         dest_ns = cmd_dest_dir / "codoc"
         if dest_ns.is_dir():
             shipped = {p.name for p in (cmd_src_dir / "codoc").glob("*.md")}
@@ -244,8 +205,7 @@ def install_hooks(root_dir: str, *, say=lambda _msg: None) -> list[str]:
                 if installed.name not in shipped:
                     installed.unlink()
 
-    # 4. The MCP server, at the local scope. An older install's entry in the
-    #    tracked .mcp.json goes only once this one is registered.
+    # 4. The MCP server; an older install's tracked .mcp.json entry goes only once this one registers.
     if (why := install_mcp(root_dir, pythonpath)) is None:
         if "codoc" in servers:
             _save_or_remove(mcp, mcp_json, "mcpServers", {k: v for k, v in servers.items() if k != "codoc"})

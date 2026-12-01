@@ -1,153 +1,439 @@
-/* The page's styles. One palette on every surface: blue is the person, gray a
-   plan, green and red the code. Everything else is muted. */
+/* The page's styles (docs/editor.md, section 7): one form per meaning, so colour is never the only cue. */
+@font-face { font-family: "Atkinson Hyperlegible"; font-weight: 400; font-style: normal; font-display: block; src: url("./fonts/atkinson-regular.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible"; font-weight: 400; font-style: italic; font-display: block; src: url("./fonts/atkinson-italic.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible"; font-weight: 700; font-style: normal; font-display: block; src: url("./fonts/atkinson-bold.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible"; font-weight: 700; font-style: italic; font-display: block; src: url("./fonts/atkinson-bold-italic.woff2") format("woff2"); }
+/* Substack's light theme; only the theme's lightness comes from VS Code, never its colours. */
 :root {
-    --codoc-fg: var(--vscode-editor-foreground, #1f2328);
-    --codoc-bg: var(--vscode-editor-background, #fff);
-    --codoc-muted: color-mix(in srgb, var(--codoc-fg) 55%, var(--codoc-bg));
-    --codoc-faint: color-mix(in srgb, var(--codoc-fg) 12%, var(--codoc-bg));
-    --codoc-human: #2f6fed;
-    --codoc-plan: #8a8f98;
-    --codoc-added: #2f9e5b;
-    --codoc-removed: #d64545;
-    --codoc-font: var(--vscode-editor-font-family, ui-sans-serif, system-ui, sans-serif);
+    --sans: "Atkinson Hyperlegible", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    --mono: var(--vscode-editor-font-family, ui-monospace, "SF Mono", SFMono-Regular, Menlo, "Cascadia Mono", Consolas, monospace);
+    /* L is one line of prose; 30em is about 70 characters. The root is the UI's 13px, so never rem. */
+    --prose: 18px;
+    --L: calc(var(--prose) * 1.6);
+    --measure: calc(var(--prose) * 30);
+    --bg: #ffffff;
+    --raised: #ffffff;
+    --fg: #363737;
+    --muted: #6b6b6b;     /* Substack's #777, darker so a 13px label keeps 4.5:1 on every fill */
+    --soft: #8f8f8f;      /* a control's mark: 3:1 */
+    --hair: #eeeeee;
+    --well: #f7f7f7;
+    --fill: #eeeeee;
+    --press: #e2e2e2;
+    --you: #2563eb;
+    --peer: #c2410c;
+    --plan: #8250df;
+    --added: #1a7f37;
+    --removed: #cf222e;
+    --note: #b08800;
+    --raise: 0 1px 2px rgba(0, 0, 0, .05), 0 8px 28px rgba(0, 0, 0, .09);
+    --ease: cubic-bezier(.2, 0, 0, 1);
 }
-html, body { margin: 0; height: 100%; background: var(--codoc-bg); color: var(--codoc-fg); font: 14px/1.6 var(--codoc-font); }
+/* Dark. :where keeps this at the high-contrast rule's specificity, so that later rule wins. */
+body.vscode-dark, body.vscode-high-contrast:where(:not(.vscode-high-contrast-light)) {
+    --bg: #161718; --raised: #1b1c1d; --fg: #eeeeee; --muted: #8e8f8f; --soft: #6b6c6c;
+    --hair: #232525; --well: #1b1c1d; --fill: #232525; --press: #2e3030;
+    --you: #6ea8fe; --peer: #f59e5b; --plan: #b69cf6; --added: #3fb950; --removed: #f85149; --note: #e0b341;
+    --raise: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 28px rgba(0, 0, 0, .5);
+}
+/* The hub has no VS Code theme: follow the system. */
+@media (prefers-color-scheme: dark) {
+    body:not([class*="vscode-"]) {
+        --bg: #161718; --raised: #1b1c1d; --fg: #eeeeee; --muted: #8e8f8f; --soft: #6b6c6c;
+        --hair: #232525; --well: #1b1c1d; --fill: #232525; --press: #2e3030;
+        --you: #6ea8fe; --peer: #f59e5b; --plan: #b69cf6; --added: #3fb950; --removed: #f85149; --note: #e0b341;
+        --raise: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 28px rgba(0, 0, 0, .5);
+    }
+}
+/* High contrast keeps the theme's own colours and borders. */
+body.vscode-high-contrast {
+    --bg: var(--vscode-editor-background); --raised: var(--bg); --well: var(--bg);
+    --fg: var(--vscode-editor-foreground); --muted: var(--vscode-descriptionForeground, var(--fg));
+    --hair: var(--vscode-contrastBorder, currentColor); --fill: transparent; --press: transparent;
+}
+
+[hidden] { display: none !important; }
+/* A VS Code webview brings its own defaults (body padding, a pill on <code>); override them. */
+html, body { margin: 0; padding: 0; height: 100%; }
+/* --ring mixes --fg, so it is declared where the theme sets --fg: on body, not :root. */
+body { background: var(--bg); color: var(--fg); font: 13px/1.5 var(--sans); -webkit-font-smoothing: antialiased; --ring: color-mix(in srgb, var(--fg) 28%, transparent); }
+button { font: inherit; color: inherit; }
 #app, .codoc-shell { height: 100%; }
-.codoc-shell { display: grid; grid-template-columns: 240px 1fr; }
-.codoc-tree { border-right: 1px solid var(--codoc-faint); overflow: auto; padding: 8px 0; font-size: 12.5px; }
-.codoc-row { display: flex; align-items: center; gap: 6px; padding: 3px 10px; cursor: pointer; color: var(--codoc-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.codoc-row:hover, .codoc-row.is-selected { color: var(--codoc-fg); background: var(--codoc-faint); }
-.codoc-l2 { padding-left: 22px; } .codoc-l3 { padding-left: 34px; } .codoc-l4 { padding-left: 46px; } .codoc-l5 { padding-left: 58px; } .codoc-l6 { padding-left: 70px; }
-.codoc-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: transparent; }
-.codoc-ch-human .codoc-dot { background: var(--codoc-human); }
-.codoc-ch-plan .codoc-dot { background: var(--codoc-plan); }
-.codoc-ch-code .codoc-dot { background: var(--codoc-added); }
-.codoc-dot-realizing { border: 1.5px solid var(--codoc-muted); animation: codoc-pulse 1.4s ease-in-out infinite; }
-.codoc-main { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; height: 100%; }
-.codoc-toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-bottom: 1px solid var(--codoc-faint); font-size: 12.5px; }
-.codoc-crumb { color: var(--codoc-muted); }
-.codoc-spacer { flex: 1; }
-.codoc-chip { padding: 1px 8px; border-radius: 10px; background: var(--codoc-faint); color: var(--codoc-muted); }
-.codoc-chip-edited { color: var(--codoc-human); } .codoc-chip-queued, .codoc-chip-realizing { color: var(--codoc-added); } .codoc-chip-proposed { color: var(--codoc-plan); }
-.codoc-btn { border: 1px solid var(--codoc-faint); background: transparent; color: var(--codoc-fg); border-radius: 6px; padding: 2px 10px; cursor: pointer; font: inherit; font-size: 12.5px; }
-.codoc-btn:hover, .codoc-btn.is-on { background: var(--codoc-faint); }
-.codoc-btn-human { border-color: var(--codoc-human); color: var(--codoc-human); }
-.codoc-btn-plan { border-color: var(--codoc-plan); }
-.codoc-page { overflow: auto; padding: 24px 300px 120px 48px; }
-.codoc-status { padding: 3px 14px; font-size: 11.5px; color: var(--codoc-muted); border-top: 1px solid var(--codoc-faint); }
 
-/* the document */
-.ProseMirror { outline: none; max-width: 72ch; }
-.codoc-heading { position: relative; font-weight: 600; margin: 1.6em 0 0.4em; }
-.codoc-h1 { font-size: 1.5em; } .codoc-h2 { font-size: 1.25em; } .codoc-h3 { font-size: 1.1em; } .codoc-h4, .codoc-h5, .codoc-h6 { font-size: 1em; }
-.codoc-paragraph { margin: 0 0 0.75em; }
-.codoc-focus { font-weight: 600; }
-.codoc-cite { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; background: var(--codoc-faint); border-radius: 4px; padding: 0 4px; cursor: pointer; }
-.codoc-consult { color: inherit; text-decoration: underline dotted; }
-.codoc-comment { background: color-mix(in srgb, #e6b800 18%, transparent); }
-.codoc-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; background: var(--codoc-faint); border-radius: 3px; padding: 0 3px; }
+/* ── the shell ── */
+.codoc-shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); overflow: hidden; background: var(--bg); }
+.codoc-shell.is-bare { grid-template-columns: 0 minmax(0, 1fr); }
+.codoc-shell.is-bare .codoc-tree { visibility: hidden; }
+.codoc-main { position: relative; display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-width: 0; height: 100%; }
+.codoc-toolbar { grid-row: 1; }
+.codoc-timeline { grid-row: 2; }
+.codoc-page { grid-row: 3; }
 
-/* list items: indented by level; a bullet or the number the page computed (data-n) in the gutter */
-.codoc-item { margin: 0 0 0.25em; padding-left: calc(var(--codoc-level, 1) * 1.6em); }
-.codoc-item::after { position: absolute; top: 0; left: calc((var(--codoc-level, 1) - 1) * 1.6em); width: 1.6em; text-align: center; color: var(--codoc-muted); pointer-events: none; }
+.codoc-i { flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.codoc-i * { vector-effect: non-scaling-stroke; }
+
+/* ── the outline ── */
+.codoc-tree { display: flex; flex-direction: column; min-height: 0; overflow: hidden; padding: 60px 0 0 20px; }
+.codoc-filter-field { display: flex; align-items: center; gap: 6px; margin: 0 16px 14px 0; padding-bottom: 4px; border-bottom: 1px solid var(--hair); color: var(--soft); cursor: text; transition: border-color .12s var(--ease), color .12s var(--ease); }
+.codoc-filter-field:focus-within { border-bottom-color: var(--fg); color: var(--fg); }
+.codoc-filter { flex: 1; min-width: 0; border: 0; padding: 2px 0; background: none; color: var(--fg); font: inherit; outline: none; }
+.codoc-filter::placeholder { color: var(--muted); }
+.codoc-rows { position: relative; flex: 1; overflow: auto; padding: 0 12px 24px 0; }
+.codoc-row {
+    position: relative; display: flex; align-items: center; gap: 4px; height: 26px; font-size: 13px; cursor: pointer; white-space: nowrap;
+    padding: 0 0 0 calc(8px + var(--codoc-depth, 0) * 12px); color: var(--muted); box-shadow: inset 1px 0 var(--hair);
+    transition: color .12s var(--ease);
+}
+.codoc-row:hover, .codoc-row.is-here, .codoc-row.is-selected { color: var(--fg); }
+.codoc-row.is-folded-away { display: none; }
+.codoc-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; transition: opacity .15s var(--ease); }
+.codoc-tree.has-here:not(:hover):not(:focus-within) .codoc-row:not(.is-branch) .codoc-row-title { opacity: .6; }
+.codoc-row.is-group .codoc-row-title { font-weight: 700; }
+.codoc-rail-mark { position: absolute; left: 0; top: 0; width: 2px; border-radius: 1px; background: var(--fg); pointer-events: none; transition: transform .12s var(--ease), height .12s var(--ease); }
+.codoc-fold { flex: none; width: 14px; height: 14px; display: grid; place-items: center; border: 0; border-radius: 3px; padding: 0; background: none; color: var(--soft); cursor: pointer; opacity: 0; transition: opacity .12s var(--ease), color .12s var(--ease); }
+.codoc-fold .codoc-i { transition: transform .14s var(--ease); }
+.codoc-fold.is-open .codoc-i { transform: rotate(90deg); }
+.codoc-fold:not(.is-open), .codoc-tree:hover .codoc-fold { opacity: 1; }
+.codoc-fold:hover { color: var(--fg); }
+.codoc-fold.is-leaf { visibility: hidden; }
+.codoc-dot { flex: none; width: 12px; height: 12px; display: grid; place-items: center; }
+.codoc-dot-synced, .codoc-dot-drifted { visibility: hidden; }
+.codoc-dot-edited::before, .codoc-dot.is-theirs::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--you); }
+.codoc-dot.is-theirs::before { background: var(--peer); }
+.codoc-dot-proposed { color: var(--plan); }
+.codoc-dot-queued, .codoc-dot-planned, .codoc-dot-realizing { color: var(--muted); }
+
+/* ── the bar ── */
+.codoc-toolbar { display: flex; align-items: center; gap: 2px; height: 44px; padding: 0 10px 0 8px; border-bottom: 1px solid transparent; white-space: nowrap; min-width: 0; transition: border-color .2s var(--ease); }
+.is-scrolled > .codoc-toolbar { border-bottom-color: var(--hair); }
+.codoc-crumb { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); padding: 0 6px; cursor: pointer; transition: color .12s var(--ease); }
+.codoc-crumb b { font-weight: 400; color: var(--fg); }
+.codoc-crumb:hover { color: var(--fg); }
+.codoc-spacer { flex: 1; min-width: 8px; }
+.codoc-status { color: var(--muted); overflow: hidden; text-overflow: ellipsis; padding: 0 8px; transition: color .2s var(--ease); }
+.codoc-status.is-notice { color: var(--fg); }
+.codoc-btn {
+    flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; box-sizing: border-box;
+    border: 0; border-radius: 4px; padding: 0 8px; background: transparent; color: var(--muted); cursor: pointer;
+    transition: box-shadow .12s var(--ease), background-color .12s var(--ease), color .12s var(--ease);
+}
+.codoc-btn:hover { color: var(--fg); box-shadow: inset 0 0 0 1px var(--press); }
+.codoc-btn:active, .codoc-btn.is-on { color: var(--fg); background: var(--fill); box-shadow: none; }
+.codoc-btn:focus-visible, .codoc-row:focus-visible, .codoc-tick:focus-visible, .codoc-rung:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 40%, transparent); outline-offset: 1px; }
+.codoc-icon { width: 28px; padding: 0; }
+.codoc-btn-human { color: var(--fg); }
+.codoc-mine-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--you); }
+.codoc-btn-human .codoc-count { padding: 0; }
+.codoc-btn-plan { color: var(--fg); }
+.codoc-btn-plan .codoc-i { color: var(--plan); }
+.codoc-count { font-variant-numeric: tabular-nums; color: var(--muted); padding: 0 4px; }
+
+.codoc-page { position: relative; overflow: auto; padding: 48px 56px 45vh; scroll-padding: 64px 0 96px; }
+.codoc-page::-webkit-scrollbar { width: 10px; }
+.codoc-page::-webkit-scrollbar-thumb { background: transparent; border-radius: 5px; border: 3px solid transparent; background-clip: padding-box; }
+.codoc-page:hover::-webkit-scrollbar-thumb { background-color: var(--press); }
+
+/* ── the document ── */
+.ProseMirror {
+    max-width: var(--measure); margin: 0 auto; outline: none;
+    font: var(--prose)/1.6 var(--sans); color: var(--fg);
+    white-space: pre-wrap; word-wrap: break-word; overflow-wrap: break-word;
+    font-kerning: normal; font-variant-ligatures: common-ligatures; text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased; caret-color: var(--fg);
+}
+.ProseMirror ::selection { background: color-mix(in srgb, var(--you) 22%, transparent); }
+.codoc-heading { position: relative; font-weight: 700; line-height: 1.25; margin: var(--L) 0 calc(var(--L) * .3); }
+.ProseMirror > .codoc-heading:first-child { margin-top: 0; }
+.codoc-h1 { font-size: 1.75em; line-height: 1.2; letter-spacing: -.02em; margin: calc(var(--L) * 2) 0 calc(var(--L) * .5); }
+.codoc-h2 { font-size: 1.375em; letter-spacing: -.015em; margin: calc(var(--L) * 1.5) 0 calc(var(--L) * .4); }
+.codoc-h3 { font-size: 1.125em; }
+.codoc-h4, .codoc-h5, .codoc-h6 { font-size: 1em; }
+.codoc-paragraph { margin: 0 0 calc(var(--L) * .6); }
+.codoc-focus { font-weight: 700; }
+.codoc-code { font-family: var(--mono); font-size: .84em; letter-spacing: -.01em; color: inherit; background: none; padding: 0; border-radius: 0; }
+.codoc-cite { text-decoration: underline dotted 1.5px; text-decoration-color: color-mix(in srgb, var(--fg) 38%, transparent); text-underline-offset: .22em; transition: text-decoration-color .12s var(--ease); }
+.codoc-cite:hover { text-decoration-color: var(--fg); }
+.codoc-lit { border-radius: 3px; background: color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 10%, transparent); }
+
+/* ── sources (sources.ts) ── */
+.codoc-src {
+    display: inline-flex; align-items: baseline; gap: 3px; margin-left: 6px; padding: 0 6px; border-radius: 5px;
+    background: var(--fill); color: var(--muted); font: 400 11px/18px var(--mono); letter-spacing: 0; vertical-align: 1px;
+    white-space: nowrap; cursor: pointer; user-select: none; transition: background-color .12s var(--ease), color .12s var(--ease);
+}
+.codoc-heading .codoc-src { vertical-align: middle; }
+.codoc-src:hover, .codoc-src.is-open { background: var(--press); color: var(--fg); }
+.codoc-src-label { min-width: 0; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; }
+.codoc-src-more { flex: none; color: var(--soft); }
+.codoc-src:hover .codoc-src-more, .codoc-src.is-open .codoc-src-more { color: var(--muted); }
+/* A fixed height (sources.ts CARD_HEIGHT), so nothing under the pointer moves. */
+.codoc-peek { position: absolute; z-index: 8; height: 300px; display: flex; flex-direction: column; padding: 0; overflow: hidden; box-sizing: border-box; }
+.codoc-peek-code {
+    flex: 1; min-height: 0; margin: 0; padding: 6px 0; overflow: auto; cursor: pointer; tab-size: 4;
+    font: 12px/1.6 var(--vscode-editor-font-family, var(--mono)); color: var(--vscode-editor-foreground, var(--fg));
+    background: var(--vscode-editor-background, var(--raised));
+}
+.codoc-peek-line { padding: 0 14px 0 0; white-space: pre; opacity: .38; transition: opacity .12s var(--ease); }
+.codoc-peek-line.is-cited { opacity: 1; background: color-mix(in srgb, var(--fg) 6%, transparent); box-shadow: inset 2px 0 0 var(--soft); }
+.codoc-peek-no { display: inline-block; width: 4ch; margin-right: 14px; text-align: right; color: var(--vscode-editorLineNumber-foreground, var(--soft)); user-select: none; }
+.codoc-peek-note { padding: 10px 14px; color: var(--muted); font: 12.5px/1.5 var(--sans); white-space: normal; }
+.tok-k { color: var(--vscode-debugTokenExpression-boolean, #0000ff); }
+.tok-s { color: var(--vscode-debugTokenExpression-string, #a31515); }
+.tok-n { color: var(--vscode-debugTokenExpression-number, #098658); }
+.tok-f { color: var(--vscode-symbolIcon-functionForeground, #795e26); }
+.tok-d { color: var(--vscode-debugTokenExpression-name, #9b46b0); }
+.tok-c { color: var(--vscode-descriptionForeground, #6b6b6b); font-style: italic; }
+.codoc-peek-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; padding: 6px 12px; border-top: 1px solid var(--hair); color: var(--muted); font-size: 12px; }
+.codoc-peek-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 11.5px; }
+.codoc-peek-tabs { display: flex; gap: 2px; flex: none; }
+.codoc-peek-tabs.is-hint { color: var(--soft); }
+.codoc-peek-tab { border: 0; border-radius: 5px; padding: 1px 7px; background: none; color: var(--muted); font: 11.5px/1.6 var(--mono); cursor: pointer; }
+.codoc-peek-tab:hover { background: var(--fill); color: var(--fg); }
+.codoc-peek-tab.is-on { background: var(--press); color: var(--fg); }
+.codoc-consult { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .2em; text-decoration-color: color-mix(in srgb, var(--fg) 35%, transparent); }
+
+.codoc-item { margin: 0 0 calc(var(--L) * .25); padding-left: calc(var(--codoc-level, 1) * 1.25em); }
+.codoc-item + .codoc-paragraph, .codoc-item + .codoc-source { margin-top: calc(var(--L) * .6); }
+.codoc-item::after { position: absolute; top: 0; left: calc((var(--codoc-level, 1) - 1) * 1.25em); width: 1.25em; text-align: left; padding-left: .2em; box-sizing: border-box; color: var(--muted); pointer-events: none; }
 .codoc-bullet::after { content: '•'; }
 .codoc-numbered::after { content: attr(data-n); font-variant-numeric: tabular-nums; }
 
-/* tables, diagrams and code: raw lines in a code style, the kind (or language) in the corner */
-.codoc-source { margin: 0 0 0.75em; padding: 8px 12px; border: 1px solid var(--codoc-faint); border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; white-space: pre-wrap; tab-size: 4; }
-.codoc-source::after { content: attr(data-label); position: absolute; top: 2px; right: 8px; font-size: 10px; color: var(--codoc-muted); text-transform: uppercase; letter-spacing: .04em; pointer-events: none; }
-.codoc-link-input { padding: 4px; }
+.codoc-source { margin: .3em 0 1em; padding: 12px 16px; border-radius: 8px; background: var(--well); font: .82em/1.55 var(--mono); white-space: pre; tab-size: 4; }
+/* The code scrolls, not the block, which would clip its own drag handle. */
+.codoc-source > code { display: block; overflow-x: auto; }
+.codoc-source::after { content: attr(data-label); position: absolute; top: 8px; right: 12px; font: 700 10px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); pointer-events: none; opacity: 0; transition: opacity .15s var(--ease); }
+.codoc-source:hover::after, .codoc-source.ProseMirror-selectednode::after, .codoc-source:focus-within::after { opacity: 1; }
+.codoc-source code { font: inherit; color: inherit; background: none; padding: 0; border-radius: 0; }
+.codoc-source-table > .codoc-table { display: none; }
+.codoc-source-table:not(.is-editing):not(.is-raw) { padding: 0; background: none; font: inherit; white-space: normal; overflow: visible; }
+.codoc-source-table:not(.is-editing):not(.is-raw) > .codoc-table { display: block; }
+/* Laid out, not display:none, so a caret put in the lines stays there and opens the table. */
+.codoc-source-table:not(.is-editing):not(.is-raw) > code { display: block; height: 0; overflow: hidden; }
+.codoc-source-table:not(.is-editing):not(.is-raw)::after { display: none; }
+.codoc-table { cursor: text; overflow-x: auto; }
+.codoc-table table { width: 100%; border-collapse: collapse; font-size: .9em; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.codoc-table th { text-align: left; font-weight: 700; padding: 0 14px 6px 0; border-bottom: 1px solid color-mix(in srgb, var(--fg) 18%, var(--bg)); vertical-align: bottom; }
+.codoc-table td { padding: 7px 14px 7px 0; border-bottom: 1px solid var(--hair); vertical-align: top; }
+.codoc-table tr:last-child td { border-bottom: 0; }
+.codoc-table code { font-family: var(--mono); font-size: .9em; }
 
-/* the three channels */
-.codoc-ink-unsent { text-decoration: underline; text-decoration-color: var(--codoc-human); text-decoration-thickness: 2px; animation: codoc-pulse 1.6s ease-in-out infinite; }
-.codoc-ink-sent { text-decoration: underline; text-decoration-color: var(--codoc-human); text-decoration-thickness: 2px; }
-.codoc-plan-open { color: var(--codoc-plan); }
-.codoc-plan-cut { text-decoration: line-through; text-decoration-color: var(--codoc-plan); color: var(--codoc-plan); }
-.codoc-plan-mark { text-decoration: underline dashed; text-decoration-color: var(--codoc-plan); text-underline-offset: 3px; }
-.codoc-plan-unmark { text-decoration: underline dashed; text-decoration-color: var(--codoc-plan); text-underline-offset: 3px; opacity: .75; }
-.codoc-code-added { background: color-mix(in srgb, var(--codoc-added) 18%, transparent); }
-.codoc-code-removed { background: color-mix(in srgb, var(--codoc-removed) 16%, transparent); text-decoration: line-through; color: var(--codoc-removed); font-size: 0.95em; margin-right: 2px; }
+/* ── who changed what ── */
+.codoc-paint { text-decoration-skip-ink: auto; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.codoc-ink-unsent, .codoc-ink-sent, .codoc-peer-unsent, .codoc-peer-sent {
+    text-decoration-line: underline; text-underline-offset: .24em; transition: text-decoration-color .4s var(--ease);
+}
+.codoc-ink-unsent { text-decoration-thickness: 2px; text-decoration-color: var(--you); }
+.codoc-ink-sent { text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, var(--you) 50%, transparent); }
+.codoc-peer-unsent { text-decoration-thickness: 2px; text-decoration-color: var(--peer); }
+.codoc-peer-sent { text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, var(--peer) 50%, transparent); }
+/* A removal has no width, so nothing reflows when one arrives. */
+.codoc-cut-you, .codoc-cut-peer, .codoc-code-removed { position: relative; display: inline-block; width: 0; height: 1em; vertical-align: -.15em; }
+.codoc-cut-you::before, .codoc-cut-peer::before, .codoc-code-removed::before {
+    content: ''; position: absolute; left: -4px; top: -2px; width: 0; height: 0;
+    border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid currentColor;
+}
+.codoc-cut-you::after, .codoc-cut-peer::after, .codoc-code-removed::after {
+    content: ''; position: absolute; left: -5px; top: -2px; bottom: 0; width: 10px; cursor: default;
+    background: linear-gradient(currentColor, currentColor) center 3px / 1px calc(100% - 3px) no-repeat; opacity: .45;
+}
+.codoc-cut-you { color: var(--you); }
+.codoc-cut-peer { color: var(--peer); }
+.codoc-code-removed { color: var(--removed); }
+.codoc-gone { display: none; }
+.is-showing-removed .codoc-cut-you, .is-showing-removed .codoc-cut-peer, .is-showing-removed .codoc-code-removed { display: inline; width: auto; height: auto; vertical-align: baseline; }
+.is-showing-removed .codoc-cut-you::before, .is-showing-removed .codoc-cut-peer::before, .is-showing-removed .codoc-code-removed::before,
+.is-showing-removed .codoc-cut-you::after, .is-showing-removed .codoc-cut-peer::after, .is-showing-removed .codoc-code-removed::after { display: none; }
+.is-showing-removed .codoc-gone { display: inline; text-decoration: line-through 1px currentColor; }
+.codoc-plan-open { background: color-mix(in srgb, var(--plan) 12%, transparent); }
+.codoc-plan-cut { color: var(--muted); text-decoration: line-through 1.5px var(--plan); }
+.codoc-plan-mark, .codoc-plan-unmark { text-decoration: underline dotted 1.5px var(--plan); text-underline-offset: .28em; }
+.codoc-code-added { background: color-mix(in srgb, var(--added) 11%, transparent); }
+/* Code is set smaller; inline padding widens its wash to the prose band without moving a line. */
+.codoc-code > .codoc-paint, .codoc-code.codoc-paint { padding-block: .13em; }
 
-/* the margin marker */
-.codoc-marker { position: absolute; left: -18px; top: 0.55em; width: 8px; height: 8px; border-radius: 50%; }
-.codoc-ch-human.codoc-marker, .codoc-marker-edited, .codoc-marker-queued { background: var(--codoc-human); }
-.codoc-marker-proposed, .codoc-marker-planned { background: var(--codoc-plan); }
-.codoc-marker-drifted { background: var(--codoc-added); }
-.codoc-marker-realizing { border: 1.5px solid var(--codoc-muted); animation: codoc-pulse 1.4s ease-in-out infinite; }
-/* A teammate's unsent edits, which the viewer's ⌘S does not send: a ring, not a filled dot. */
-.codoc-dot.is-theirs, .codoc-marker.is-theirs { background: transparent; border: 1.5px solid var(--codoc-human); box-sizing: border-box; }
+.codoc-marker { position: absolute; left: -26px; top: .35em; width: 14px; height: 14px; display: grid; place-items: center; color: var(--muted); }
 
-/* History: word runs by author */
-.is-history .codoc-paint { outline: 1px solid transparent; }
+.codoc-author-you { text-decoration: underline 1px color-mix(in srgb, var(--you) 70%, transparent); text-underline-offset: .24em; }
+.codoc-author-peer { text-decoration: underline 1px color-mix(in srgb, var(--peer) 70%, transparent); text-underline-offset: .24em; }
+.codoc-author-agent { text-decoration: underline dotted 1.5px var(--plan); text-underline-offset: .24em; }
 
-@keyframes codoc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
-@media (prefers-reduced-motion: reduce) { .codoc-ink-unsent, .codoc-dot-realizing, .codoc-marker-realizing { animation: none; } }
+.codoc-comment { background: color-mix(in srgb, var(--note) 14%, transparent); }
+.codoc-comment .codoc-code { padding-block: .13em; }
+.codoc-comment.is-active { background: color-mix(in srgb, var(--note) 26%, transparent); }
 
-/* find */
-.codoc-page { position: relative; }
-.codoc-find { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -16px -32px 12px; padding: 6px 12px; background: var(--codoc-bg); border-bottom: 1px solid var(--codoc-faint); font-size: 12.5px; }
-.codoc-find-input { font: inherit; padding: 2px 6px; border: 1px solid var(--codoc-faint); border-radius: 4px; background: transparent; color: var(--codoc-fg); min-width: 16ch; }
-.codoc-find-count { color: var(--codoc-muted); min-width: 6ch; }
-.codoc-find-replace { display: flex; gap: 6px; flex-basis: 100%; }
-.codoc-find-match { background: color-mix(in srgb, #e6b800 30%, transparent); }
-.codoc-find-match.is-current { outline: 2px solid #e6b800; }
-
-/* the / and @ menus */
-.codoc-menu { position: absolute; z-index: 6; min-width: 18ch; max-width: 48ch; background: var(--codoc-bg); border: 1px solid var(--codoc-faint); border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.12); font-size: 12.5px; overflow: hidden; }
-.codoc-menu-item { display: flex; justify-content: space-between; gap: 12px; padding: 4px 10px; cursor: pointer; white-space: nowrap; }
-.codoc-menu-item.is-active, .codoc-menu-item:hover { background: var(--codoc-faint); }
-.codoc-menu-detail { color: var(--codoc-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; overflow: hidden; text-overflow: ellipsis; }
-
-/* Drag handles, as a pseudo-element on the block itself rather than a widget
-   decoration: ProseMirror scans the decoration set once per top-level child on
-   each view update, so a widget per block costs every keystroke in a large
-   tree, for a mark that never depends on what the block says. */
+/* Drag handles: a pseudo-element, since a widget per block costs every keystroke. */
 .codoc-paragraph, .codoc-heading, .codoc-item, .codoc-source { position: relative; }
 .codoc-paragraph::before, .codoc-heading::before, .codoc-item::before, .codoc-source::before {
-    content: ''; position: absolute; left: -34px; top: 0.35em; width: 12px; height: 16px;
-    border-radius: 3px; cursor: grab; opacity: 0;
-    background: radial-gradient(circle, var(--codoc-muted) 1px, transparent 1.5px) 0 0 / 6px 6px;
+    content: ''; position: absolute; left: -40px; top: .35em; width: 10px; height: 16px; border-radius: 3px; cursor: grab; opacity: 0;
+    background: radial-gradient(circle, var(--soft) 1px, transparent 1.4px) 0 0 / 5px 5px;
+    transition: opacity .15s var(--ease), background-color .12s var(--ease);
 }
-.codoc-paragraph:hover::before, .codoc-heading:hover::before, .codoc-item:hover::before, .codoc-source:hover::before { opacity: .7; }
-.is-drop-above { box-shadow: 0 -2px 0 var(--codoc-human); }
-.is-drop-below { box-shadow: 0 2px 0 var(--codoc-human); }
+.is-pointing .codoc-paragraph:hover::before, .is-pointing .codoc-heading:hover::before,
+.is-pointing .codoc-item:hover::before, .is-pointing .codoc-source:hover::before { opacity: 1; }
+.is-drop-above { box-shadow: 0 -2px 0 var(--you); }
+.is-drop-below { box-shadow: 0 2px 0 var(--you); }
 
-/* History: who wrote which words */
-.codoc-author-human { background: color-mix(in srgb, var(--codoc-human) 12%, transparent); }
-.codoc-author-loop { background: color-mix(in srgb, var(--codoc-added) 12%, transparent); }
-.codoc-author-agent { background: color-mix(in srgb, var(--codoc-plan) 18%, transparent); }
-.codoc-author-other { background: color-mix(in srgb, var(--codoc-fg) 6%, transparent); }
-
-/* toolbar extras */
-.codoc-lang { font: inherit; font-size: 12px; border: 1px solid var(--codoc-faint); border-radius: 6px; background: transparent; color: var(--codoc-fg); padding: 1px 4px; }
-.codoc-status.is-notice { color: var(--codoc-removed); }
-
-/* plugin kinds: read-only in this editor */
-.codoc-kind { position: relative; margin: 0 0 0.75em; padding: 8px 12px; border: 1px solid var(--codoc-faint); border-radius: 6px; font-size: 12.5px; }
-.codoc-kind-label { color: var(--codoc-muted); text-transform: uppercase; letter-spacing: .04em; font-size: 10.5px; margin-bottom: 4px; }
+.codoc-kind { position: relative; margin: .3em 0 1em; padding: 12px 16px; border-radius: 8px; background: var(--well); font: 13px/1.5 var(--sans); }
+.codoc-kind-label { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 6px; }
 .codoc-kind-field { display: flex; gap: 8px; align-items: baseline; }
-.codoc-kind-key { color: var(--codoc-muted); min-width: 6ch; }
+.codoc-kind-key { color: var(--muted); min-width: 6ch; }
 .codoc-kind-value { white-space: pre-wrap; word-break: break-word; margin: 0; font: inherit; }
-.codoc-kind-note { color: var(--codoc-muted); font-style: italic; font-size: 11px; margin-bottom: 4px; }
-.codoc-kind-text { flex: 1; font: inherit; color: var(--codoc-fg); background: transparent; border: 1px solid var(--codoc-faint); border-radius: 4px; padding: 2px 6px; resize: vertical; }
+.codoc-kind-note { color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+.codoc-kind-text { flex: 1; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--hair); border-radius: 8px; padding: 4px 8px; resize: vertical; outline: none; transition: border-color .12s var(--ease); }
+.codoc-kind-text:focus { border-color: var(--ring); }
 
-/* comments in the margin */
-.codoc-margin { position: absolute; top: 0; right: 16px; width: 240px; pointer-events: none; }
-.codoc-card { position: absolute; left: 0; width: 100%; box-sizing: border-box; pointer-events: auto; padding: 8px 10px; background: var(--codoc-bg); border: 1px solid var(--codoc-faint); border-left: 3px solid #e6b800; border-radius: 6px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.06); }
-.codoc-card.is-draft { border-left-color: var(--codoc-human); }
-.codoc-card-quote { color: var(--codoc-muted); font-style: italic; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.codoc-card-msg { display: flex; gap: 6px; margin: 2px 0; }
-.codoc-card-who { color: var(--codoc-muted); flex: none; }
-.codoc-card-input { width: 100%; box-sizing: border-box; font: inherit; border: 1px solid var(--codoc-faint); border-radius: 4px; background: transparent; color: var(--codoc-fg); margin-top: 4px; resize: vertical; }
-.codoc-card-actions { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
-.codoc-card-actions .codoc-btn { font-size: 11.5px; padding: 1px 7px; }
-.is-commented { background: color-mix(in srgb, #e6b800 12%, transparent); }
+/* ── menus, cards, find ── */
+.codoc-menu, .codoc-pop {
+    position: absolute; z-index: 6; background: var(--raised); color: var(--fg); border-radius: 12px; box-shadow: var(--raise);
+    border: 1px solid var(--press); font: 13px/1.45 var(--sans); animation: codoc-in .12s var(--ease);
+}
+.codoc-menu { min-width: 208px; max-width: 390px; padding: 6px; }
+.codoc-menu-item { display: flex; justify-content: space-between; gap: 16px; padding: 6px 10px; border-radius: 8px; cursor: pointer; white-space: nowrap; transition: background-color .1s var(--ease); }
+.codoc-menu-item.is-active, .codoc-menu-item:hover { background: var(--fill); }
+.codoc-menu-item:active { background: var(--press); }
+.codoc-menu .codoc-menu-item { display: flex; align-items: center; width: 100%; box-sizing: border-box; border: 0; background: none; color: var(--fg); text-align: left; font: inherit; }
+.codoc-menu .codoc-menu-item:hover { background: var(--fill); }
+.codoc-menu .codoc-menu-item:active { background: var(--press); }
+.codoc-lang { margin-left: auto; font: inherit; color: var(--fg); background: var(--well); border: 0; border-radius: 6px; padding: 2px 6px; }
+.codoc-menu-detail { color: var(--muted); font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.codoc-link-input { padding: 6px; min-width: 234px; }
+.codoc-link-input .codoc-find-input { width: 100%; box-sizing: border-box; }
+.codoc-bubble { display: flex; padding: 3px; border-radius: 8px; }
+.codoc-bubble .codoc-btn { color: var(--fg); }
+@keyframes codoc-in { from { opacity: 0; } to { opacity: 1; } }
+.codoc-palette { top: 56px; left: 50%; transform: translateX(-50%); width: min(520px, calc(100% - 32px)); padding: 8px; border-radius: 14px; z-index: 10; }
+.codoc-palette .codoc-find-input { width: 100%; box-sizing: border-box; padding: 9px 12px; font-size: 14px; }
+.codoc-palette-list { margin-top: 6px; max-height: 60vh; overflow: auto; }
+.codoc-palette-list .codoc-menu-item { overflow: hidden; }
+.codoc-palette-list .codoc-menu-item:not(.is-active):hover { background: none; }
+.codoc-palette-detail { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.codoc-tip { z-index: 9; max-width: 286px; padding: 7px 10px; border-radius: 10px; pointer-events: none; font-size: 12.5px; }
+.codoc-tip-gone { display: block; margin-top: 3px; color: var(--muted); font: 14px/1.5 var(--sans); text-decoration: line-through 1px; white-space: pre-wrap; }
+.codoc-plan-card { width: min(340px, calc(100% - 48px)); padding: 10px 12px 8px 14px; z-index: 5; }
+.codoc-plan-card.is-side { width: 240px; padding: 0; background: none; border: 0; box-shadow: none; animation: none; }
+.codoc-plan-card.is-side .codoc-plan-head .codoc-btn { padding: 0 8px; }
+.codoc-note-code { font-family: var(--mono); font-size: .92em; }
+.codoc-plan-head { display: flex; align-items: center; flex-wrap: wrap; gap: 0; min-height: 28px; }
+.codoc-plan-head b { font-weight: 700; }
+.codoc-plan-head .codoc-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.codoc-plan-head .codoc-btn { width: 28px; padding: 0; }
+.codoc-soft { color: var(--muted); white-space: pre; }
+.codoc-plan-note { margin: 2px 0 6px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.codoc-plan-acts { display: flex; gap: 4px; margin: 6px 0 2px; }
+.codoc-plan-acts .codoc-btn-plan { color: var(--plan); }
 
-/* the timeline */
-.codoc-timeline { display: flex; align-items: center; gap: 10px; padding: 6px 0 10px; font-size: 12px; color: var(--codoc-muted); }
-.codoc-timeline input[type=range] { flex: 1; max-width: 72ch; }
-.codoc-past { max-width: 72ch; background: color-mix(in srgb, #e6b800 6%, var(--codoc-bg)); padding: 4px 12px; border-radius: 6px; }
-.codoc-past ins { text-decoration: none; background: color-mix(in srgb, var(--codoc-added) 22%, transparent); }
-.codoc-past del { color: var(--codoc-removed); background: color-mix(in srgb, var(--codoc-removed) 14%, transparent); }
-.is-history .codoc-tree { opacity: .6; }
-.codoc-past-gone { opacity: .75; }
+.codoc-find {
+    position: sticky; top: -32px; z-index: 5; float: right; clear: both; display: flex; flex-wrap: wrap; align-items: center; gap: 2px;
+    width: 260px; margin: -32px -40px 0 0; padding: 6px; background: var(--raised); border: 1px solid var(--press); border-radius: 12px; box-shadow: var(--raise);
+    animation: codoc-in .12s var(--ease);
+}
+.codoc-find-input {
+    flex: 1; min-width: 0; font: inherit; padding: 5px 10px; border: 0; border-radius: 8px; background: var(--well); color: var(--fg); outline: none;
+    transition: box-shadow .12s var(--ease);
+}
+.codoc-find-input::placeholder { color: var(--muted); }
+.codoc-find-input:focus { box-shadow: inset 0 0 0 1px var(--ring); }
+.codoc-find-count { color: var(--muted); min-width: 5ch; text-align: right; padding: 0 4px; font-variant-numeric: tabular-nums; }
+.codoc-find-replace { display: flex; gap: 2px; flex-basis: 100%; margin-top: 4px; }
+.codoc-find .codoc-btn { height: 26px; padding: 0 9px; }
+.codoc-find-match { background: color-mix(in srgb, var(--note) 26%, transparent); }
+.codoc-find-match.is-current { background: color-mix(in srgb, var(--note) 48%, transparent); }
+
+/* ── comments ── */
+.codoc-margin { position: absolute; top: 0; left: 0; width: 0; pointer-events: none; }
+.codoc-card {
+    position: absolute; width: 240px; box-sizing: border-box; pointer-events: auto; padding: 2px 0;
+    font: 13px/1.5 var(--sans); color: var(--muted); transition: color .15s var(--ease);
+}
+.codoc-card:hover, .codoc-card.is-active, .codoc-card.is-draft, .codoc-card:focus-within { color: var(--fg); }
+.codoc-card.is-pop { width: min(300px, calc(100vw - 48px)); padding: 12px 14px; color: var(--fg); background: var(--raised); border: 1px solid var(--press); border-radius: 12px; box-shadow: var(--raise); animation: codoc-in .12s var(--ease); }
+/* A note asks for nothing, so it is quieter than a request. */
+.codoc-card.is-note { font-size: 12.5px; }
+.codoc-card.is-note .codoc-card-who { color: var(--muted); }
+.codoc-card-msg { margin: 0 0 8px; }
+.codoc-card-who { display: block; margin-bottom: 1px; font-weight: 700; color: var(--fg); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; }
+.codoc-card-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.codoc-card:not(.is-active):not(.is-pop):not(:focus-within) .codoc-card-msg ~ .codoc-card-msg { display: none; }
+.codoc-card:not(.is-active):not(.is-pop):not(:focus-within) .codoc-card-body { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.codoc-card.is-active .codoc-card-more, .codoc-card.is-pop .codoc-card-more, .codoc-card:focus-within .codoc-card-more { display: none; }
+.codoc-scope { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.codoc-scope input { margin: 0; accent-color: var(--fg); }
+.codoc-card-input {
+    width: 100%; box-sizing: border-box; font: inherit; color: var(--fg); border: 0; border-radius: 8px; background: var(--well); padding: 6px 10px;
+    resize: none; outline: none; field-sizing: content; min-height: 2.2em; max-height: 12em; transition: box-shadow .12s var(--ease);
+}
+.codoc-card-input::placeholder { color: var(--muted); }
+.codoc-card-input:focus { box-shadow: inset 0 0 0 1px var(--ring); }
+.codoc-card-actions { display: flex; gap: 2px; flex-wrap: wrap; margin: 6px 0 0 -2px; opacity: 0; transition: opacity .15s var(--ease); }
+.codoc-card:hover .codoc-card-actions, .codoc-card.is-active .codoc-card-actions, .codoc-card.is-draft .codoc-card-actions,
+.codoc-card.is-pop .codoc-card-actions, .codoc-card:focus-within .codoc-card-actions { opacity: 1; }
+.codoc-card:not(.is-active):not(.is-draft):not(.is-pop):not(:focus-within) .codoc-card-input { display: none; }
+.codoc-card .codoc-btn { height: 26px; padding: 0 10px; }
+.codoc-card-more { color: var(--muted); font-size: 12px; }
+
+/* ── the ruler and the ladder ── */
+/* Beside the 10px scrollbar, so a drag on the thumb is never a click on a mark. */
+.codoc-ruler { position: absolute; top: 45px; right: 11px; bottom: 8px; width: 8px; pointer-events: none; z-index: 3; }
+.codoc-tick { position: absolute; left: 1px; width: 6px; height: 3px; padding: 0; border: 0; border-radius: 1.5px; pointer-events: auto; cursor: pointer; opacity: .85; transition: opacity .12s var(--ease), transform .12s var(--ease); }
+.codoc-tick:hover { opacity: 1; transform: scaleY(1.6); }
+.codoc-tick-you { background: var(--you); }
+.codoc-tick-them { background: var(--peer); }
+.codoc-tick-plan { background: var(--plan); }
+.codoc-tick-code { background: color-mix(in srgb, var(--added) 70%, var(--bg)); }
+.codoc-tick-note { background: var(--note); }
+
+.codoc-ladder { display: none; position: absolute; top: 45px; left: 0; bottom: 8px; width: 20px; z-index: 3; }
+.codoc-shell.is-bare .codoc-ladder { display: block; }
+/* They map the live page, not History's past one. */
+.codoc-main.is-history .codoc-ruler, .codoc-main.is-history .codoc-ladder { display: none !important; }
+.codoc-rung { position: absolute; left: 6px; height: 8px; margin-top: -4px; padding: 0; border: 0; background: none; cursor: pointer; }
+.codoc-rung::after { content: ''; position: absolute; left: 0; right: 0; top: 3px; height: 2px; border-radius: 1px; background: var(--soft); transition: background-color .12s var(--ease); }
+.codoc-rung-0 { width: 9px; }
+.codoc-rung-1 { width: 5px; }
+.codoc-rung:hover::after, .codoc-rung.is-here::after { background: var(--fg); }
+
+/* ── History: fixed widths throughout, so nothing moves under a dragged handle ── */
+.codoc-timeline { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px 12px 14px; border-bottom: 1px solid var(--hair); background: var(--bg); }
+.codoc-tl-caption { display: flex; align-items: baseline; gap: 16px; height: 20px; }
+.codoc-tl-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.codoc-tl-ago { flex: none; width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.codoc-tl-track { display: flex; align-items: center; gap: 14px; height: 34px; }
+.codoc-tl-start { flex: none; width: 104px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.codoc-tl-rail { position: relative; flex: 1; min-width: 0; height: 28px; }
+.codoc-tl-stops { position: absolute; left: 1px; right: 1px; top: 12px; height: 4px; pointer-events: none; }
+.codoc-tl-run { position: absolute; top: 0; height: 4px; border-radius: 1px; background: var(--press); }
+.codoc-tl-run.is-after { background: var(--soft); }
+.codoc-tl-day { position: absolute; top: 10px; padding-left: 4px; font-size: 10.5px; line-height: 1; color: var(--muted); white-space: nowrap; }
+.codoc-tl-day::before { content: ''; position: absolute; left: 0; top: -14px; width: 1px; height: 12px; background: var(--soft); }
+.codoc-tl-range { position: absolute; inset: 0; width: 100%; height: 28px; margin: 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; outline: none; }
+.codoc-tl-range::-webkit-slider-runnable-track { height: 28px; background: transparent; }
+.codoc-tl-range::-webkit-slider-thumb { -webkit-appearance: none; width: 2px; height: 20px; margin-top: 4px; border: 0; border-radius: 1px; background: var(--fg); box-shadow: 0 0 0 3px var(--bg); cursor: ew-resize; }
+.codoc-tl-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px color-mix(in srgb, var(--fg) 30%, transparent); }
+.codoc-tl-range::-moz-range-track { height: 28px; background: transparent; }
+.codoc-tl-range::-moz-range-thumb { width: 2px; height: 20px; border: 0; border-radius: 1px; background: var(--fg); box-shadow: 0 0 0 3px var(--bg); }
+.codoc-tl-now { flex: none; }
+.codoc-btn:disabled { opacity: .45; cursor: default; box-shadow: none; background: none; }
+.codoc-page.is-past { background: var(--well); }
+.codoc-past { max-width: var(--measure); margin: 0 auto; font: var(--prose)/1.6 var(--sans); }
+.codoc-past ins { text-decoration: none; background: color-mix(in srgb, var(--added) 14%, transparent); }
+.codoc-past del { color: color-mix(in srgb, var(--removed) 75%, var(--fg)); text-decoration: line-through 1px var(--removed); }
+.codoc-past-gone { opacity: .6; }
+
+/* ── narrow windows ── */
+@media (max-width: 879px) {
+    .codoc-page { padding: 32px 24px 45vh; }
+    .codoc-find { margin-right: -8px; }
+    .codoc-tl-start, .codoc-tl-ago { display: none; }
+    .codoc-shell:not(.is-bare) .codoc-tree { position: absolute; z-index: 8; inset: 0 auto 0 0; width: 260px; padding-top: 16px; background: var(--bg); box-shadow: var(--raise); }
+    .codoc-shell:not(.is-bare) { grid-template-columns: 0 minmax(0, 1fr); }
+    .codoc-crumb, .codoc-ladder { display: none !important; }
+}
+
+/* High contrast flattens tints: outlines instead. */
+body.vscode-high-contrast .codoc-plan-open, body.vscode-high-contrast .codoc-code-added, body.vscode-high-contrast .codoc-comment {
+    background: none !important; outline: 1px dashed var(--vscode-contrastBorder, currentColor); outline-offset: 1px;
+}
+body.vscode-high-contrast .codoc-ink-unsent, body.vscode-high-contrast .codoc-peer-unsent { text-decoration-thickness: 3px; }
+body.vscode-high-contrast :is(.codoc-btn, .codoc-row, .codoc-menu-item):is(:hover, .is-active, .is-on) { outline: 1px dashed var(--vscode-contrastActiveBorder, currentColor); outline-offset: -1px; }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }

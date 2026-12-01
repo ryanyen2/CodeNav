@@ -102,9 +102,7 @@ def test_rebuild_and_snapshot_cli(tmp_path):
 
 
 def test_accepting_a_plan_from_the_shell_hands_its_feature_off(tmp_path):
-    """`codoc accept` sends `feature.handoff` for every feature the plan
-    touches in the same batch as the verdict, so the accepted feature is
-    queued. The applier never adds a hand-off to a verdict; the sender does."""
+    """The applier never adds a hand-off to a verdict; `codoc accept` sends it in the same batch."""
     from codoc.calculus.derive import queued
     root, cd = seeded(tmp_path)
     st = client.read(cd).store
@@ -139,9 +137,25 @@ def test_no_build_takes_the_words_without_the_work(tmp_path):
     assert st.plans[res["plan_id"]].status == "accepted" and queued(st) == []
 
 
+def test_build_skips_a_group_whose_hand_off_the_applier_refuses(tmp_path):
+    from codoc.calculus.derive import queued
+    root, cd = seeded(tmp_path)
+    st = client.read(cd).store
+    theme = next(h.id for h in st.headings() if tools.title(st, h.id) == "Networking")
+    assert st.is_group(theme)
+    body = st.body(theme)
+    res = tools.propose(str(cd), ops=[{"kind": "amend", "feature_id": theme,
+                                       "blocks": [{"id": body[1].id, "text": "Every request on the wire."}]}],
+                        note="reword", root_dir=str(root))
+    assert res["ok"], res
+    r = runner.invoke(app, ["accept", res["plan_id"], "--root", str(root), "--build"])
+    assert r.exit_code == 0, r.output
+    st = client.read(cd).store
+    assert st.plans[res["plan_id"]].status == "accepted" and queued(st) == []
+
+
 def test_accepting_a_plan_that_adds_features_queues_each_of_them(tmp_path):
-    """An `add` plan names no target — the headings it proposes do not exist
-    when it opens — so handing off its target alone queued nothing at all."""
+    """An `add` plan names no target, so handing off its target alone queued nothing."""
     from codoc.calculus.derive import queued
     root, cd = seeded(tmp_path)
     res = tools.propose(str(cd), ops=[{"kind": "add_node", "title": "Retry policy", "description": "How often."},
@@ -158,8 +172,7 @@ def test_accepting_a_plan_that_adds_features_queues_each_of_them(tmp_path):
 
 
 def test_sync_applies_under_the_applier_lock(tmp_path, monkeypatch):
-    """`codoc sync` is a daemonless applier like the MCP server: its whole
-    pass, model call included, runs inside the lock `client.applying` takes."""
+    """Its whole pass, model call included, runs inside the lock `client.applying` takes."""
     from codoc.daemon.daemon import Daemon
     from codoc.workspace.layout import APPLIER_LOCK, locked
     root, cd = seeded(tmp_path)
@@ -178,9 +191,7 @@ def test_sync_applies_under_the_applier_lock(tmp_path, monkeypatch):
 
 
 def test_sync_leaves_an_open_agent_sessions_code_to_the_pass_after_it_ends(tmp_path, monkeypatch):
-    """Reflecting during an agent's session would land its half-written code
-    uncited and use up the diff the close cites (concurrency.md section 4,
-    step 3). Sync still drains and publishes, and says why it skipped."""
+    """Reflecting mid-session would land half-written code uncited; sync still drains, publishes and says why."""
     from codoc.daemon.daemon import Daemon
     from codoc.workspace.epoch import open_epoch
     root, cd = seeded(tmp_path)
@@ -192,8 +203,6 @@ def test_sync_leaves_an_open_agent_sessions_code_to_the_pass_after_it_ends(tmp_p
 
 
 def test_sync_runs_one_pass_even_with_a_change_set_a_stopped_pass_left(tmp_path, monkeypatch):
-    """The batch decides whether to reflect; sync only asks it to cover the
-    whole tree, so a leftover file does not cause a second pass."""
     from codoc.daemon.daemon import Daemon
     root, cd = seeded(tmp_path)
     (cd / "cache").mkdir(exist_ok=True)
@@ -236,10 +245,7 @@ def test_init_that_stops_at_the_install_says_the_document_is_built(tmp_path, mon
 
 
 def test_a_foreground_realize_holds_the_lease_its_agent_runs_under(tmp_path, monkeypatch):
-    """`codoc realize --engine cli` takes the realizing lease and names its
-    `claude -p` the owner, as a pass the daemon starts does; without the name,
-    the agent reads the lease as another pass's and stands down. The lease
-    carries the child's pid, so it holds while the child lives."""
+    """Named as owner, or its agent reads the lease as another pass's and stands down; the pid keeps it."""
     import subprocess
     import sys
     from codoc.claude import autorealize
@@ -267,8 +273,7 @@ def test_a_foreground_realize_holds_the_lease_its_agent_runs_under(tmp_path, mon
 
 
 def test_the_hubs_pull_requests_target_the_repositorys_default_branch(tmp_path, monkeypatch):
-    """Origin's HEAD, else the branch checked out, else `main`: a `master` or
-    `trunk` repository is not given pull requests against a branch it lacks."""
+    """Origin's HEAD, else the branch checked out, else `main`."""
     import subprocess
     from codoc.cli.main import _default_branch
     for k, v in {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
@@ -310,8 +315,7 @@ def test_without_root_the_cli_finds_the_workspace_from_a_subdirectory(tmp_path, 
 
 
 def test_init_makes_its_workspace_where_it_is_told_and_leaves_the_enclosing_one_alone(tmp_path, monkeypatch):
-    """A package in a monorepo may hold its own workspace: `codoc init`, with
-    or without --root and with --force, never walks up to the parent's."""
+    """A monorepo package may hold its own workspace: init never walks up to the parent's."""
     from codoc.cli import main
     root, cd = seeded(tmp_path)
     logs = sorted(p.name for p in (cd / "log").iterdir())
@@ -328,8 +332,6 @@ def test_init_makes_its_workspace_where_it_is_told_and_leaves_the_enclosing_one_
 
 
 def test_history_says_when_what_and_for_which_handoff(tmp_path, monkeypatch):
-    """A local time, not the clock's padded stamp; the symbol a binding names;
-    the hand-off an op answers; and who wrote each run of words, as words."""
     import re
     root, cd = seeded(tmp_path)
     code_holds(monkeypatch, "net/client.py::Client.retry")
@@ -346,8 +348,7 @@ def test_history_says_when_what_and_for_which_handoff(tmp_path, monkeypatch):
 
 
 def test_history_is_one_row_per_change_so_a_plan_does_not_bury_the_handoff(tmp_path):
-    """A reader thinks in gestures: a plan of ten bullets is one change, not
-    the forty ops that wrote it, and `--limit` counts changes."""
+    """A plan of ten bullets is one change, not forty ops, and `--limit` counts changes."""
     from codoc.calculus.derive import history as feature_history
     from codoc.daemon import reads
     root, cd = seeded(tmp_path)
@@ -380,8 +381,6 @@ def test_a_feature_name_that_matches_several_lists_them_with_their_ids(tmp_path)
 
 
 def test_a_realize_pass_ends_with_its_time_and_cost(tmp_path, monkeypatch):
-    """`claude -p` with a JSON result, and the SDK's result message: both
-    passes end with one line that says what the run cost."""
     from codoc.claude import autorealize
     from codoc.claude.sdk_realize import RealizeMonitor
     claude = tmp_path / "claude"
@@ -397,10 +396,7 @@ def test_a_realize_pass_ends_with_its_time_and_cost(tmp_path, monkeypatch):
 
 
 def test_auto_realize_starts_a_pass_once_per_handoff_and_backs_off_after_a_failure(tmp_path, monkeypatch):
-    """The lease names the pass's pid and lapses when it exits, and the pass's
-    own Stop hook wakes the daemon. A pass that ended with its hand-off still
-    queued is not started again for it; one that failed is retried after a
-    back-off that doubles."""
+    """A pass that ended with its hand-off still queued is not rerun for it; a failed one backs off, doubling."""
     import subprocess
     import sys
     from types import SimpleNamespace
@@ -446,8 +442,7 @@ def test_auto_realize_starts_a_pass_once_per_handoff_and_backs_off_after_a_failu
 
 
 def test_a_relative_root_is_made_absolute_once(tmp_path, monkeypatch):
-    """`codoc realize --root repo` starts its child in the repo and names the
-    repo to it; a relative root would be resolved a second time there."""
+    """The child starts in the repo, so a relative root would resolve twice."""
     import os
     import stat
     from pathlib import Path
@@ -467,8 +462,7 @@ def test_a_relative_root_is_made_absolute_once(tmp_path, monkeypatch):
 
 
 def test_the_back_off_counts_from_when_the_failed_pass_ended(tmp_path, monkeypatch):
-    """The pass's child records when it exited (`record_end`); the daemon may
-    notice much later, or sooner, and the retry is timed from the exit."""
+    """The daemon may notice the exit much later, or sooner."""
     import os
     import subprocess
     import sys
@@ -503,9 +497,7 @@ def test_the_back_off_counts_from_when_the_failed_pass_ended(tmp_path, monkeypat
 
 
 def test_a_quiet_daemon_still_runs_its_batch_on_a_tick(tmp_path, monkeypatch):
-    """Auto-realize's retry and the stale-epoch close run in a batch; with no
-    file event the watch yields empty when its timeout (`TICK_MS`) runs out,
-    and that is a batch too."""
+    """With no file event the watch yields empty at its timeout (`TICK_MS`), and that is a batch too."""
     import atexit
     import signal
     import time
@@ -531,9 +523,7 @@ def test_a_quiet_daemon_still_runs_its_batch_on_a_tick(tmp_path, monkeypatch):
 
 
 def test_history_rows_are_changes_in_the_order_they_happened(tmp_path):
-    """An agent's amend of two paragraphs is one row; one reflect pass is one
-    row; a later pass that joins the loop's open plan is a change of its own,
-    after what happened in between."""
+    """An amend of two paragraphs is one row, a reflect pass one row, a later join of its plan another."""
     from codoc.calculus import ops as K
     from codoc.calculus.ids import START
     from codoc.daemon import reads
@@ -574,8 +564,7 @@ def test_history_rows_are_changes_in_the_order_they_happened(tmp_path):
 
 
 def test_auto_realize_gives_up_on_a_handoff_after_three_failed_passes(tmp_path, monkeypatch):
-    """A pass that fails after spending spends again: after three in a row the
-    hand-off is left alone, once said, until a new hand-off is queued."""
+    """A pass that fails after spending spends again; a new hand-off is tried afresh."""
     import subprocess
     import sys
     from types import SimpleNamespace
@@ -608,8 +597,6 @@ def test_auto_realize_gives_up_on_a_handoff_after_three_failed_passes(tmp_path, 
 
 
 def test_auto_realize_counts_failed_passes_per_handoff(tmp_path, monkeypatch):
-    """A hand-off queued while another keeps failing is not given up on with
-    it: each gets three failed passes of its own."""
     import subprocess
     import sys
     from types import SimpleNamespace

@@ -1,28 +1,8 @@
 /**
- * recorder.ts: ProseMirror steps → op bodies.
- *
- * Given the document a transaction started from, its steps, and the shadows
- * of the blocks it touches, produce the ops the calculus needs and advance the
- * shadows. Exact for every step that stays inside one textblock: a
- * `ReplaceStep` is a delete of the identities under its range (as segments,
- * never a range, so a word another actor inserted there and the page has not
- * seen survives) and an insert after the identity before it.
- * `AddMarkStep`/`RemoveMarkStep` are one `text.mark` per textblock the step
- * covers.
- *
- * Anything else (a replace whose range or slice crosses a block boundary, or a
- * step kind this module does not name) is returned as `unhandled`, and the
- * caller falls back to per-block reconciliation (`reconcile`, below), which
- * never decides who wrote anything: the actor is the person either way.
- * Structural gestures never reach this module: the keymap's commands emit
- * their own ops (commands.ts) and tag the transaction so the recorder skips it.
- *
- * The op's `path` is the block's Text field: `source` for a table, a diagram
- * or a code block, `text` otherwise.
- *
- * Positions: ProseMirror counts UTF-16 units inside text nodes; the calculus
- * counts Unicode scalars. `scalarOffset` converts one way here, and
- * `unitOffset` in editor/decorations.ts converts back.
+ * ProseMirror steps → op bodies, advancing the shadows. A ReplaceStep inside one textblock is a
+ * delete by identity (segments, so unseen words survive) and an insert; a mark step is one
+ * `text.mark` per textblock. Anything else is `unhandled`, for `reconcile`. Structural gestures
+ * emit their own ops (commands.ts). PM counts UTF-16, the calculus scalars (`scalarOffset`).
  */
 import type { Fragment, Node as PMNode, Slice } from '@tiptap/pm/model';
 import { AddMarkStep, RemoveMarkStep, ReplaceStep, type Step } from '@tiptap/pm/transform';
@@ -37,12 +17,10 @@ export interface Recorded {
     unhandled: Step[];
 }
 
-/** The mark kinds a person sets and the recorder sends. The other, `comment`,
- *  comes from the projection and is never sent. */
+/** Marks a person sets; `comment` comes from the projection and is never sent. */
 export const SENT_MARKS: ReadonlySet<string> = new Set(['bold', 'code', 'link', 'cite']);
 
-/** The op target for a block node: its id and its Text field. */
-export const targetOf = (block: PMNode): { bid: string; path: string } =>
+const targetOf = (block: PMNode): { bid: string; path: string } =>
     ({ bid: block.attrs.bid as string, path: pathOf(kindOf(block)) });
 
 /** A `text.delete` of exactly these characters, by identity. */
@@ -67,8 +45,6 @@ export class Recorder {
         });
         return out;
     }
-
-    // ── steps ──────────────────────────────────────────────────────────────
 
     private replace(step: ReplaceStep, doc: PMNode, out: Recorded): boolean {
         const $from = doc.resolve(step.from);
@@ -116,8 +92,6 @@ export class Recorder {
     }
 }
 
-// ── helpers ──────────────────────────────────────────────────────────────────
-
 /** Scalar offset within a textblock for a UTF-16 parentOffset. */
 export function scalarOffset(block: PMNode, parentOffset: number): number {
     let units = 0;
@@ -132,8 +106,7 @@ export function scalarOffset(block: PMNode, parentOffset: number): number {
     return out;
 }
 
-/** A `text.mark` for each sent mark on the text nodes of `content`, over the
- *  characters the insert `cid` minted for them. */
+/** A `text.mark` per sent mark on `content`, over the characters insert `cid` minted for it. */
 function markOps(target: { bid: string; path: string }, cid: string, content: Fragment): OpBody[] {
     const out: OpBody[] = [];
     let k = 0;
@@ -171,13 +144,8 @@ export function markAttrs(kind: string, attrs: Record<string, unknown>): Record<
 }
 
 /**
- * The fallback, and the record of an IME composition: a block whose text
- * changed through steps the recorder did not read. Compares the block's current
- * scalars with its shadow as one replaced span: the longest common prefix and
- * suffix survive, everything between is deleted and re-inserted. The inserted
- * characters keep the marks the page shows on them, as typed text does. The
- * actor is the person either way; only run boundaries can be coarser than
- * recording.
+ * The fallback, and IME composition: the block against its shadow as one replaced span (common
+ * prefix and suffix kept). Inserted characters keep the marks the page shows on them.
  */
 export function reconcile(block: PMNode, shadow: Shadow, nextCid: () => string): { ops: OpBody[]; cids: string[] } {
     const target = targetOf(block);
@@ -191,8 +159,7 @@ export function reconcile(block: PMNode, shadow: Shadow, nextCid: () => string):
     return r;
 }
 
-/** The same comparison for a field's plain text, as a card's text area holds
- *  it. `at` is the offset of the insert, when there is one. */
+/** The same for a card's plain text; `at` is the insert's offset. */
 export function reconcileText(target: { bid: string; path: string }, text: string, shadow: Shadow,
                               nextCid: () => string): { ops: OpBody[]; cids: string[]; at: number } {
     const now = scalars(nfc(text));

@@ -1,52 +1,25 @@
-"""The timeline window (docs/model.md, ``history_window``): the last ``limit`` ops with, per
-op, the text of every block it touched as it read right after the op, and
-each touched block's text as it read before the window, both as
-``{bid: {field: text}}`` over every Text field of the block. Derived by
-un-applying the window backwards on clones of the live fields, so the
-reconstruction is exact (a fuzz test checks it against a prefix replay) and the
-editor's scrubber never pushes old prose through the recorder. Each entry
-carries the op's recorded inverse, which is what undo submits.
+"""The timeline window (docs/model.md, ``history_window``): the last ops, each with the
+text of the blocks it touched right after it, plus every touched block's text before
+the window. Derived by un-applying the window newest first on clones of the live fields.
 
-Characters are found **by identity, in the clones**, never by the block an op
-named: a split or a merge since then moved them, and the walk has already put
-them back where they were. Today's store answers only when no clone holds
-them. That is also what makes the un-apply unconditional: by the time an op is
-reversed, every later effect on its characters is already gone, so whatever
-state they are in is the one this op left.
-
-A block born inside the window is absent from ``before`` and named in ``born``,
-so a reader never shows it before it existed. Three more facts are folded
-forward by the reader the same way ``before`` is. For each, the window says
-what was true entering it and what each op changed:
-
-- ``dead`` and each entry's ``live``: which blocks were not on the page. A
-  reader without this shows a deleted paragraph on every page after its
-  deletion, and a merged-away one as an empty phantom, because their text is
-  still in the store.
-- ``ranks``: per block, the rank it held ENTERING the window, folded back from
-  each op that displaced one: a move, or a verdict's ``set`` step, read from
-  the side the op left (a reopen undid its steps, so that is their ``to``).
-  Each entry's ``ranks`` is the same kind of row for that op alone, read
-  forward like its ``blocks``: what the page looked like once it had applied.
-  What never moved keeps today's rank, which is what it had; a reader folds the
-  two together.
-
-Each entry carries ``batch_first``: where its batch began, so an undo can tell
-a batch it holds whole from one that reaches back past the window.
+Characters are found by identity in the clones, never by the block an op named: a split
+or merge since moved them, and the walk has already put them back. That is also why the
+un-apply is unconditional: every later effect on an op's characters is already undone.
+``born``, ``dead``, ``ranks`` and ``shape`` say what held entering the window; each entry
+says what its op changed, for the reader to fold forward.
 """
 from __future__ import annotations
 
 from codoc.calculus import ops as K
-from codoc.calculus.ids import END, ref_from_json
+from codoc.calculus.ids import END, START, ref_from_json
 from codoc.calculus.ops import Op
 from codoc.calculus.store import Store
-from codoc.calculus.text import START, Mark, Segment, Text
+from codoc.calculus.text import Mark, Segment, Text
 
-WHOLE_OP = -1          # a character range standing for "everything this op minted"
+WHOLE_OP = -1          # a segment length meaning "everything this op minted"
 
 
 def _fields(store: Store, bid: str) -> tuple[str, ...]:
-    """The Text fields the window reports for a block: every one of its layout."""
     b = store.blocks.get(bid)
     return b.layout.text if b is not None else ()
 
@@ -54,6 +27,14 @@ def _fields(store: Store, bid: str) -> tuple[str, ...]:
 def history_window(store: Store, limit: int = 200) -> dict:
     ops = [o for o in store.ops[-limit:] if o.conflict is None]
     clones: dict[tuple[str, str], Text] = {}
+    # op -> clones that may hold its characters (a superset: indexed when made and after a
+    # split or merge, the only moves); `made` keeps `holders`' hits in clone order.
+    where: dict[str, set[tuple[str, str]]] = {}
+    made: dict[tuple[str, str], int] = {}
+
+    def index(key: tuple[str, str]) -> None:
+        for s in clones[key].segs:
+            where.setdefault(s.op, set()).add(key)
 
     def clone(bid: str, path: str) -> Text | None:
         key = (bid, path)
@@ -62,13 +43,15 @@ def history_window(store: Store, limit: int = 200) -> dict:
             if b is None or not isinstance(b.content.get(path), Text):
                 return None
             clones[key] = b.content[path].clone()
+            made[key] = len(made)
+            index(key)
         return clones[key]
 
     def holders(path: str, chars: list[Segment], default: str | None = None) -> list[tuple[str, str]]:
-        """Every field holding any of these characters as the walk has them
-        now: the clones first, today's store when none of them does, and the
-        block the op named when the store has lost them too."""
-        hit = [k for k, t in clones.items() if k[1] == path and _holds_any(t, chars)]
+        """Fields holding any of these characters: the clones, else today's store, else
+        the block the op named."""
+        maybe = {k for op, _, _ in chars for k in where.get(op, ()) if k[1] == path}
+        hit = sorted((k for k in maybe if _holds_any(clones[k], chars)), key=made.__getitem__)
         if not hit:
             for op, _, _ in chars:
                 for b, p in store.holders(op):
@@ -110,7 +93,7 @@ def history_window(store: Store, limit: int = 200) -> dict:
         return []
 
     def unapply(o: Op) -> None:
-        """Reverse one op on the clones. Anything not listed leaves text alone."""
+        """Reverse one op on the clones; other kinds leave text alone."""
         p, t = o.payload, o.target
         path = p.get("path") or t.get("path", "text")
         if o.kind in (K.TEXT_DELETE, K.TEXT_RESTORE) and p.get("segments"):
@@ -135,23 +118,24 @@ def history_window(store: Store, limit: int = 200) -> dict:
             head, tail = clone(p.get("bid") or t["bid"], path), clone(p["new"], path)
             if head is None or tail is None:
                 return
-            # The half that kept the text is `head` unless the new block came first.
             first, second = (tail, head) if p.get("new_first") else (head, tail)
             first.merge(second)
             if p.get("new_first"):
                 head.segs, head.marks, tail.segs, tail.marks = tail.segs, tail.marks, [], []
+            index((p.get("bid") or t["bid"], path))
         elif o.kind == K.BLOCK_MERGE:
             into, dead = clone(t["into"], path), clone(t["bid"], path)
             if into is None or dead is None:
                 return
             at = ref_from_json(p["at"]) if "at" in p else END
             if p.get("order") == "before":
-                # The dying block's words were put in front: they are the head.
+                # The dead block's words were put in front.
                 tail = into.split(at if at != END else START)
                 dead.segs, dead.marks, into.segs, into.marks = into.segs, into.marks, tail.segs, tail.marks
             else:
                 tail = into.split(START if at == END else at)
                 dead.segs, dead.marks = tail.segs, tail.marks
+            index((t["bid"], path))
         elif o.kind in K.TURNS:
             for st, undo in _unapplied(o):
                 if st["do"] in ("kill", "revive"):
@@ -165,12 +149,8 @@ def history_window(store: Store, limit: int = 200) -> dict:
     rank = {b.id: b.rank for b in store.blocks.values()}
     shape = {b.id: {"kind": b.kind, "level": b.level} for b in store.blocks.values()}
     for o in reversed(ops):
-        # A block born after this op did not exist then, and `born` holds
-        # exactly those, since we are walking newest first.
-        # A block that was not on the page then read as nothing, whatever text
-        # the store still holds for it: a deleted paragraph keeps its words so
-        # an anchor can still name them, and a reader that showed them would
-        # put the paragraph back on every page after its deletion.
+        # Walking newest first, `born` holds the blocks born after this op. A block off the
+        # page reads as nothing, though the store keeps its words for anchors.
         after: dict[str, dict[str, str]] = {}
         for bid, path in touched(o):
             if bid not in born and (t := clone(bid, path)) is not None:
@@ -203,15 +183,13 @@ def history_window(store: Store, limit: int = 200) -> dict:
     return {"start": (store.position[ops[0].id] if ops else store.pos), "head": store.pos, "before": before,
             "born": sorted(born), "dead": sorted(dead & named),
             "ranks": {b: r for b, r in rank.items() if b in named},
-            # A block the window names but the projection does not (one deleted
-            # inside it, or one whose kind has changed since) has nowhere else
-            # to say what it was. Folded forward like the ranks.
+            # For blocks the projection no longer shows as they were (deleted, kind changed).
             "shape": {b: shape[b] for b in sorted(named) if b in shape},
             "ops": entries}
 
 
 def _liveness(o: Op) -> tuple[list[str], list[str]]:
-    """The blocks this op took off the page, and the blocks it put back."""
+    """The blocks this op took off the page, and those it put back."""
     p = o.payload
     if o.kind == K.BLOCK_DELETE:
         return [str(i) for i in p.get("killed", [])], []
@@ -220,7 +198,7 @@ def _liveness(o: Op) -> tuple[list[str], list[str]]:
     if o.kind == K.BLOCK_MERGE:
         return [str(o.target.get("bid"))], []
     if o.kind == K.BLOCK_SPLIT and p.get("new_takes"):
-        return [], [str(p.get("new"))]              # a merge's inverse brings the dead block back
+        return [], [str(p.get("new"))]              # a merge's inverse revives the block
     if o.kind in K.TURNS:
         blocks = [str(st["bid"]) for st in p.get("steps") or [] if st["do"] == "kill_block"]
         return ([], blocks) if o.kind == K.PLAN_REOPEN else (blocks, [])
@@ -228,18 +206,14 @@ def _liveness(o: Op) -> tuple[list[str], list[str]]:
 
 
 def _unapplied(o: Op) -> list[tuple[dict, bool]]:
-    """A verdict's steps in the order un-applying it meets them, each with
-    whether that is undoing it. A verdict did its steps, so un-applying it
-    undoes them newest first; a reopen undid them, so un-applying it does them
-    again, oldest first."""
+    """``(step, undo?)`` in un-apply order: a verdict's newest first undone, a reopen's
+    oldest first redone."""
     steps = o.payload.get("steps") or []
     return [(st, True) for st in reversed(steps)] if o.kind != K.PLAN_REOPEN else [(st, False) for st in steps]
 
 
 def _set_rows(o: Op, keys: tuple[str, ...]) -> list[tuple[str, dict]]:
-    """(block, its ``keys`` before ``o``) for each ``set`` step of a verdict,
-    in the order un-applying the op meets them, so folding them in turn leaves
-    what the block had before the op."""
+    """(block, its ``keys`` before ``o``) per ``set`` step, in un-apply order."""
     out = []
     for st, undo in _unapplied(o):
         was = st.get("from" if undo else "to") or {}
@@ -249,8 +223,7 @@ def _set_rows(o: Op, keys: tuple[str, ...]) -> list[tuple[str, dict]]:
 
 
 def _shape_rows(o: Op) -> list[tuple[str, dict]]:
-    """(block, what its kind and level were before ``o``). Only ``block.set``
-    and a verdict undoing one change either."""
+    """(block, its kind and level before ``o``)."""
     p = o.payload
     if o.kind == K.BLOCK_SET and o.target.get("path") == "kind":
         return [(str(o.target["bid"]), {"kind": str(p.get("prev")), "level": int(p.get("prev_level") or 0)})]
@@ -262,9 +235,8 @@ def _shape_rows(o: Op) -> list[tuple[str, dict]]:
 
 
 def _rank_rows(o: Op) -> list[tuple[str, str]]:
-    """(block, the rank it held before ``o``). A move records what it
-    displaced as ``prev`` (or, when it is itself a restore, in its inverse); a
-    verdict records it in its ``set`` steps."""
+    """(block, its rank before ``o``): a move's ``prev`` (a restore's inverse), a
+    verdict's ``set`` steps."""
     if o.kind in K.TURNS:
         return [(b, str(row["rank"])) for b, row in _set_rows(o, ("rank",))]
     if o.kind == K.BLOCK_MOVE:
@@ -281,7 +253,6 @@ def _segs(segments) -> list[Segment]:
 
 
 def _one(ref) -> Segment:
-    """A single character, as a one-long segment."""
     return (str(ref[0]), int(ref[1]), 1)
 
 

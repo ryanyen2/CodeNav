@@ -1,11 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import * as path from 'node:path';
-import {
-    CODOC_PYTHON_VERSION,
-    codocPath, findBundledWheel, shouldReresolve, uvInstalledPath,
-    uvInstallerCommand, uvPythonInstallArgs, uvToolDirBinArgs, uvToolInstallArgs,
-    uvVersionArgs,
-} from '../../host/setup/paths';
+import { codocPath, findBundledWheel, uvInstalledPath, uvInstallerCommand, uvToolInstallArgs } from '../../host/setup/paths';
 
 describe('codocPath', () => {
     it('joins a bare codoc under binDir on darwin and linux', () => {
@@ -61,39 +56,15 @@ describe('uvInstalledPath', () => {
     });
 });
 
-describe('uv argv builders', () => {
-    it('uvVersionArgs is the bare --version probe', () => {
-        expect(uvVersionArgs()).toEqual(['--version']);
-    });
-
-    it('uvPythonInstallArgs pins 3.11 by default', () => {
-        expect(uvPythonInstallArgs()).toEqual(['python', 'install', '3.11']);
-        expect(uvPythonInstallArgs()).toContain(CODOC_PYTHON_VERSION);
-    });
-
-    it('uvPythonInstallArgs honours an explicit version', () => {
-        expect(uvPythonInstallArgs('3.12')).toEqual(['python', 'install', '3.12']);
-    });
-
-    it('uvToolInstallArgs includes --reinstall, --python, 3.11, the SDK extra, and the wheel path', () => {
+describe('uvToolInstallArgs', () => {
+    it('includes --reinstall, --python, 3.11, the SDK extra, and the wheel path', () => {
         const wheel = '/ext/bundled/codoc-0.1.1-py3-none-any.whl';
         const args = uvToolInstallArgs(wheel);
         expect(args).toEqual(['tool', 'install', '--reinstall', '--python', '3.11', '--with', 'claude-agent-sdk', wheel]);
-        // --reinstall guarantees a rebuilt same-version bundled wheel actually replaces a stale install
-        expect(args).toContain('--reinstall');
-        expect(args).toContain('--python');
-        expect(args).toContain('3.11');
-        expect(args).toContain(wheel);
-        // wheel must be the final positional arg (uv flags precede it)
-        expect(args[args.length - 1]).toBe(wheel);
     });
 
-    it('uvToolInstallArgs throws on a blank wheel path', () => {
+    it('throws on a blank wheel path', () => {
         expect(() => uvToolInstallArgs('   ')).toThrow(/wheel path is required/);
-    });
-
-    it('uvToolDirBinArgs queries the bin dir', () => {
-        expect(uvToolDirBinArgs()).toEqual(['tool', 'dir', '--bin']);
     });
 });
 
@@ -115,20 +86,5 @@ describe('findBundledWheel', () => {
     it('ignores non-codoc .whl files', () => {
         const listing = ['torch-2.0-cp311.whl', 'codoc-0.1.1-py3-none-any.whl'];
         expect(findBundledWheel(listing)).toBe('codoc-0.1.1-py3-none-any.whl');
-    });
-});
-
-describe('shouldReresolve', () => {
-    it('re-resolves when there is no cached value', () => {
-        expect(shouldReresolve(undefined, false)).toBe(true);
-        expect(shouldReresolve('', false)).toBe(true);
-    });
-
-    it('re-resolves when the cached path no longer exists (existsSync=false)', () => {
-        expect(shouldReresolve('/old/bin/codoc', false)).toBe(true);
-    });
-
-    it('keeps the cache when the cached path still exists', () => {
-        expect(shouldReresolve('/cur/bin/codoc', true)).toBe(false);
     });
 });

@@ -65,10 +65,8 @@ def check_window(store: Store, limit: int = 1000) -> dict:
 
 
 def test_a_segment_delete_whose_characters_a_split_has_since_parted_un_applies_in_both():
-    """Insert 'abcdef', delete it, undo (restore), split inside it, then undo
-    the restore: one `text.delete{segments}` whose characters now sit in two
-    blocks. The window must revive both halves, and the block the op named is
-    not where they are."""
+    """One `text.delete{segments}` whose characters a split has since put in two blocks:
+    the window revives both halves."""
     m, s = Mint(), Store()
     heading(m, s, "h1", "Client")
     body = paragraph(m, s, "p1", "Retries once.", after="h1")

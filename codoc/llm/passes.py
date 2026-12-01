@@ -1,38 +1,5 @@
-"""The LLM passes: one function per prompt in ``codoc/prompts``.
-
-Each fills its template, runs it, and returns the model's answer as plain
-dicts. None of them reads the store or writes anything; the loops decide what
-an answer becomes.
-
-Bootstrap (``loops/bootstrap.py``):
-
-* :func:`propose_brief`: one call before anything else, over the project's own
-  prose: README, package metadata, module docstrings and leading comments. It is
-  the only pass that reads what the project says about itself rather than what
-  its code does. Its output rides in every later bootstrap prompt, so a file is
-  described as part of something rather than on its own terms.
-* :func:`propose_file_features_raw`: one call per source file. The model sees
-  one file's chunks, so it cannot put unrelated symbols from other files into
-  the same node. It returns ``add_node`` ops, optionally nested.
-* :func:`propose_organization_raw`: one call after every file is processed.
-  Given the file-level features and their call/import coupling, it groups them
-  under a few theme parents (``add_node`` themes, ``move_node`` of features).
-
-A new node carries a temporary id in its ``id`` field; a child or a moved
-feature names it as ``parent_id``, and the caller maps those to real ids. The
-organizing call also names existing features by alias (``f3``), which the
-caller maps back the same way.
-
-Reflect (``loops/reflect.py``):
-
-* :func:`propose_tree_update_raw`: one call over a whole change set, the
-  relevant subtree and every node title. Seeing all candidates and all titles
-  at once is what lets it fold sibling chunks into one node.
-
-Translate (``loops/translate.py``):
-
-* :func:`propose_translations`: one call per batch of features.
-"""
+"""The LLM passes: one function per prompt in ``codoc/prompts``. Each fills its template, runs
+it and returns plain dicts; none reads the store or writes anything (docs/workflows.md)."""
 from __future__ import annotations
 
 import json
@@ -45,23 +12,19 @@ from codoc.llm.provider import LLMConfig, fast_llm_config
 _log = logging.getLogger(__name__)
 
 
-def _call(name: str, config: LLMConfig | None, *, doc_language: DocLanguage | None = None, **values) -> dict | list:
-    """Fill prompt ``name`` with ``values`` and run it. Everything before the
-    template's last cache break is sent as the cached prefix."""
+def _call(name: str, config: LLMConfig | None, *, doc_language: DocLanguage | None = None, fix: str = "",
+          **values) -> dict | list:
+    """Fill prompt ``name`` and run it. ``fix`` is appended: the faults of an earlier answer."""
     prefix_tpls, volatile_tpl = split_prompt(load_prompt(name, doc_language=doc_language))
     prefix_parts = [format_prompt(t, **values) for t in prefix_tpls]
-    return run_agent(format_prompt(volatile_tpl, **values), config, prefix_parts=prefix_parts)
+    return run_agent(format_prompt(volatile_tpl, **values) + fix, config, prefix_parts=prefix_parts)
 
 
 def raw_ops(raw: dict | list) -> list[dict]:
-    """The model's ops as plain dicts in the prompt's JSON shape. An
-    ``add_node`` carries its temporary ``id`` (``"n1"``) that later ops in the
-    same reply reference as ``parent_id``; the caller remaps."""
+    """The reply's ops as dicts; an ``add_node``'s temporary ``id`` is remapped by the caller."""
     ops_raw = raw.get("ops", []) if isinstance(raw, dict) else raw
     return [o for o in (ops_raw or []) if isinstance(o, dict) and isinstance(o.get("kind"), str)]
 
-
-# ── bootstrap ────────────────────────────────────────────────────────────────
 
 def propose_brief(
     readme: str,
@@ -71,35 +34,19 @@ def propose_brief(
     config: LLMConfig | None = None,
     doc_language: DocLanguage | None = None,
 ) -> dict:
-    """One LLM call: read the project's own prose and form a picture of the whole.
-
-    Runs before any file is described. Everything it produces is handed to every
-    per-file call, because without it each file is named on its own
-    terms, and a tree assembled from twelve independent readings has no account
-    of what the program is for or which of its rules were choices.
-
-    Returns a dict with purpose, audience, out_of_scope, vocabulary, decisions
-    and ordering. Every field may be empty. An empty brief is worth more
-    than a guessed one, and the file prompt is written to cope with either.
-    """
+    """The project's own prose read once, before any file, so each file is described as part of a
+    whole: purpose, audience, out_of_scope, vocabulary, decisions, ordering (any may be empty)."""
     raw = _call(
         "bootstrap_brief", config or fast_llm_config(), doc_language=doc_language,
         repo_name=repo_name,
         readme=readme.strip() or "(this project has no README)",
         headers=json.dumps(headers, indent=2, ensure_ascii=False),
     )
-    if not isinstance(raw, dict):
-        return {}
-    return raw
+    return raw if isinstance(raw, dict) else {}
 
 
 def format_brief(brief: dict | None) -> str:
-    """The brief as prose for a prompt, or a line saying there is none.
-
-    Rendered rather than passed as JSON because it is read, not parsed: the file
-    pass has to weigh it against the code in front of it, and a paragraph is
-    easier to weigh than a nested object.
-    """
+    """The brief as prose for a prompt (read, not parsed), or a line saying there is none."""
     none = "(no brief: describe this file on its own terms)"
     if not brief:
         return none
@@ -113,11 +60,11 @@ def format_brief(brief: dict | None) -> str:
     terms = [f"- {v['term']}: {v.get('means', '')}" for v in brief.get("vocabulary") or [] if v.get("term")]
     if terms:
         out.append("Terms with a meaning of their own here:\n" + "\n".join(terms))
+
     def sentence(s) -> str:
         return str(s).strip().rstrip(".") + "."
 
-    # The cost of a choice and the failure of an order follow as plain clauses,
-    # not as labels: a file pass copies a label into a description with the fact.
+    # Plain clauses, not labels: a file pass copies a label into a description with the fact.
     def clause(s) -> str:
         s = sentence(s)
         return s[:1].lower() + s[1:] if s[1:2].islower() else s
@@ -146,9 +93,9 @@ def format_brief(brief: dict | None) -> str:
 
 
 def propose_file_features_raw(file, chunks, edges, existing_titles, *, repo_name="codebase", config=None,
-                              why=None, brief=None, doc_language=None) -> list[dict]:
+                              why=None, brief=None, doc_language=None, fix="") -> list[dict]:
     return raw_ops(_call(
-        "bootstrap_file", config or fast_llm_config(), doc_language=doc_language,
+        "bootstrap_file", config or fast_llm_config(), doc_language=doc_language, fix=fix,
         repo_name=repo_name, file=file,
         chunks=json.dumps(chunks, indent=2, sort_keys=True, ensure_ascii=False),
         edges=json.dumps(edges, indent=2, sort_keys=True, ensure_ascii=False),
@@ -160,9 +107,9 @@ def propose_file_features_raw(file, chunks, edges, existing_titles, *, repo_name
 
 
 def propose_organization_raw(features, edges, *, repo_name="codebase", config=None, flows=None,
-                             brief=None, doc_language=None) -> list[dict]:
+                             brief=None, doc_language=None, fix="") -> list[dict]:
     return raw_ops(_call(
-        "bootstrap_org", config, doc_language=doc_language,
+        "bootstrap_org", config, doc_language=doc_language, fix=fix,
         repo_name=repo_name,
         features=json.dumps(features, indent=2, ensure_ascii=False),
         edges=json.dumps(edges, indent=2, ensure_ascii=False),
@@ -170,8 +117,6 @@ def propose_organization_raw(features, edges, *, repo_name="codebase", config=No
         brief=format_brief(brief),
     ))
 
-
-# ── reflect ──────────────────────────────────────────────────────────────────
 
 def propose_tree_update_raw(
     changes: dict,
@@ -181,13 +126,12 @@ def propose_tree_update_raw(
     repo_name: str = "codebase",
     config: LLMConfig | None = None,
     doc_language: DocLanguage | None = None,
+    fix: str = "",
 ) -> list[dict]:
-    """The model's ops as plain dicts in the prompt's JSON shape (``kind``,
-    ``feature_id``, ``blocks``…). The reflect pass interprets them. A reply
-    that cannot be parsed yields no ops rather than failing the pass."""
+    """The reply's ops as dicts. A reply that cannot be parsed yields no ops, not a failed pass."""
     try:
         raw = _call(
-            "tree_update", config or fast_llm_config(), doc_language=doc_language,
+            "tree_update", config or fast_llm_config(), doc_language=doc_language, fix=fix,
             repo_name=repo_name,
             changes=json.dumps(changes, indent=2, sort_keys=True, ensure_ascii=False),
             subtree=json.dumps(subtree, indent=2, sort_keys=True, ensure_ascii=False),
@@ -199,8 +143,6 @@ def propose_tree_update_raw(
     return raw_ops(raw)
 
 
-# ── translate ────────────────────────────────────────────────────────────────
-
 def propose_translations(
     features: list[dict],
     language: DocLanguage,
@@ -208,21 +150,8 @@ def propose_translations(
     repo_name: str = "codebase",
     config: LLMConfig | None = None,
 ) -> dict[str, tuple[str, dict[str, str]]]:
-    """Translate a batch of ``{id, title, blocks: [{id, text}]}`` into ``language``.
-
-    Returns ``{feature_id: (title, {block_id: text})}`` for every item the
-    model returned usably, omitting the rest. Omission is not an error: the
-    caller reports untranslated nodes and leaves them in their original language.
-
-    Batched because a translator benefits from seeing sibling nodes: consistent
-    terminology is most of what makes a translated tree read as one document.
-    Which nodes to send and whether a translation is safe to apply are the
-    caller's rules (``loops/translate.py``), so they are testable without an LLM.
-
-    Not the fast model tier. Every other pass emits a short op list against
-    explicit rules; this one rewrites a person's prose, where the cheap tier's
-    fluency ceiling is what the reader would notice.
-    """
+    """``{feature_id: (title, {block_id: text})}`` for each item the model returned usably; the rest
+    are omitted. Batched so siblings share terminology. Not the fast tier: it rewrites a person's prose."""
     if not features:
         return {}
     raw = _call(

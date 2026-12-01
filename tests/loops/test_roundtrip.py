@@ -1,24 +1,7 @@
-"""The one check that says the page and the store agree about the same edits.
-
-The editor is driven for real (jsdom, ProseMirror, every plugin) through random
-gestures; every submission it makes is then drained through the real applier,
-and the page the editor ended on must be the page the store describes. Either
-half alone can be wrong in a way the other hides: the editor's own tests say the
-shadow matches the document, and the applier's say an op does what it says, and
-between them sat every fault where a gesture recorded something the page never
-showed.
-
-Two trips. R1 is one actor: every gesture the editor offers, replayed. R2 is
-two actors and an agent's plan arriving in the middle of the person's own
-edits — the case R1 cannot see, because with one actor the page and the store
-never disagree about anything the projection carries. R2 runs the editor twice
-over the same seeds (`Math.random` is seeded, so the bids and batch ids match),
-once to record and once to replay against the projections the first run's ops
-produced.
-
-The TypeScript half lives in `vscode-codoc/src/test/editor-dom.test.ts` under
-`CODOC_ROUNDTRIP` and `CODOC_ROUNDTRIP_PHASE`, which these tests set. It needs
-node and the extension's `node_modules`; without them they skip.
+"""The page the real editor (jsdom, ProseMirror) ends on must be the page the store describes
+after its submissions drain through the real applier. R1: one actor, every gesture. R2: two
+actors and an agent's plan arriving mid-edit. The TypeScript half is
+`vscode-codoc/src/test/editor-dom.test.ts`; without node and `node_modules` these skip.
 """
 import json
 import os
@@ -29,14 +12,13 @@ from pathlib import Path
 import pytest
 
 from codoc.calculus import ops as K
-from codoc.workspace import inbox as I
-from codoc.workspace.inbox import Submission
 from codoc.daemon.publish import publish
 from codoc.workspace import Workspace
+from codoc.workspace import inbox as I
+from codoc.workspace.inbox import Submission
 
 EXT = Path(__file__).resolve().parents[2] / "vscode-codoc"
-# Conflicts a correct op can meet when another actor changed the blocks between
-# the ones it names (docs/model.md, "Conflict codes").
+# Conflicts a correct op meets when another actor changed the blocks between those it names.
 CONCURRENT_REFUSALS = frozenset({"not_adjacent", "range_spans_blocks"})
 needs_node = pytest.mark.skipif(not (EXT / "node_modules" / "vitest").exists(),
                                 reason="the extension's node_modules is not installed")
@@ -49,8 +31,7 @@ def _vitest(out: Path, phase: str, pattern: str) -> subprocess.CompletedProcess:
 
 
 def _drain(base: Path, wd: Path, subs: list[dict]) -> tuple[Workspace, list[dict]]:
-    """The editor's submissions through the real applier, as the daemon drains
-    them; returns the workspace and the acks it wrote, in order."""
+    """Drain the editor's submissions through the real applier; the workspace and its acks."""
     shutil.copytree(base, wd)
     I.submit(wd, "ide", [Submission(cid=s["cid"], kind=s["kind"], target=s["target"], payload=s["payload"],
                                     batch=s.get("batch") or "", plan=s.get("plan")) for s in subs])
@@ -58,6 +39,8 @@ def _drain(base: Path, wd: Path, subs: list[dict]) -> tuple[Workspace, list[dict
     w.drain_inbox()
     acks = [json.loads(line) for line in (I.inbox_dir(wd) / "ide.ack.jsonl").read_text().splitlines()]
     return w, acks[-len(subs):] if subs else []
+
+
 BASE = [
     ("h1", "heading", 1, "Client"), ("p1", "paragraph", 0, "Retries once before giving up."),
     ("p2", "paragraph", 0, "Second paragraph here."), ("h2", "heading", 1, "Server"),
@@ -99,13 +82,7 @@ def test_the_real_editors_ops_replay_to_the_page_it_showed(tmp_path):
 
     for f in files:
         rec = json.loads(f.read_text())
-        wd = tmp_path / f"replay-{rec['seed']}" / ".codoc"
-        shutil.copytree(cd, wd)
-        I.submit(wd, "ide", [Submission(cid=s["cid"], kind=s["kind"], target=s["target"], payload=s["payload"],
-                                        batch=s.get("batch") or "", plan=s.get("plan")) for s in rec["subs"]])
-        w = Workspace(wd)
-        w.drain_inbox()
-        acks = [json.loads(line) for line in (I.inbox_dir(wd) / "ide.ack.jsonl").read_text().splitlines()]
+        w, acks = _drain(cd, tmp_path / f"replay-{rec['seed']}" / ".codoc", rec["subs"])
         got = _page(w.store)
         w.close()
         refused = [(a["cid"], a["conflict"]) for a in acks if a.get("conflict")]
@@ -117,14 +94,8 @@ def test_the_real_editors_ops_replay_to_the_page_it_showed(tmp_path):
 
 @needs_node
 def test_two_actors_and_a_plan_arriving_mid_edit_merge_to_the_stores_page(tmp_path):
-    """R2. The person edits from P1. Meanwhile Bob (a maintainer) appended to
-    p1, put a paragraph after p2 and prefixed p5, and an agent opened a plan
-    proposing words in p4: that store's projection is P2, and it PREDATES every
-    one of the person's ops. Their ops drain into that store and P3 is
-    published. The editor then replays the same gestures, adopts P2 while every
-    block it touched is still held, acks with the real acks, and adopts P3 —
-    and the page must be the store's page, with no shadow disagreeing at any of
-    the three points."""
+    """R2: the person edits from P1 while Bob and an agent's plan make P2; their ops drain into P2's
+    store, giving P3. Replayed, the editor adopts P2, the acks and P3 with no shadow disagreeing."""
     out = tmp_path / "r2"
     out.mkdir()
     cd = tmp_path / "base" / ".codoc"
@@ -169,9 +140,7 @@ def test_two_actors_and_a_plan_arriving_mid_edit_merge_to_the_stores_page(tmp_pa
         w, acks = _drain(cd2, wd, rec["subs"])
         publish(wd, w.store, root_dir=str(tmp_path))
         want[rec["seed"]] = _page(w.store)
-        # A merge or a cross-block delete computed against the page can meet a
-        # block Bob inserted that the page has not seen; the applier records
-        # that as a conflict (I5). Any other refusal is an op the editor got wrong.
+        # Only a block Bob inserted unseen may refuse an op (I5); any other refusal is the editor's fault.
         bad = [(a["cid"], a["conflict"]) for a in acks
                if a.get("conflict") and a["conflict"] not in CONCURRENT_REFUSALS]
         if bad:

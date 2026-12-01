@@ -1,24 +1,12 @@
-"""First run: build the tree from the code.
-
-Three LLM passes:
-
-1. a brief from the project's own prose (README, package metadata, file openings);
-2. one call per source file, returning that file's features as ``add_node`` edits;
-3. one organizing call that adds theme nodes and moves top-level features under them.
-
-The edits are compiled by ``loops.edits`` and land on the trunk with
-``actor=loop``: a first tree has nothing to be a suggestion against. The whole
-run is one batch, and a person cannot undo it.
-
-Every chunk ends up bound. What the model did not place goes to the file's
-largest new node; a file the model returned nothing for gets one node named
-after the file, with no description. A file's ``__module__`` chunk always goes
-to its first top-level node.
-"""
+"""First run: build the tree from the code (docs/workflows.md, First run): a brief from the
+project's own prose, one call per file, then one organizing call. Every edit lands on the trunk
+as ``loop`` in one batch, and every chunk ends up bound."""
 from __future__ import annotations
 
+import json
 import os
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from codoc.calculus.derive import description, title
@@ -31,6 +19,7 @@ from codoc.llm.passes import propose_brief, propose_file_features_raw, propose_o
 from codoc.llm.provider import cost_since, spent
 from codoc.loops.context import aliases, owner_of
 from codoc.loops.edits import Compiler, symbol, title_from_file
+from codoc.loops.lint import checked, comments
 from codoc.workspace import Workspace
 
 SOURCE_CAP = 1200
@@ -83,42 +72,50 @@ def bootstrap(ws: Workspace, rows: list, graph: Graph, *, repo_name: str = "code
     titles: list[str] = [title(ws.store, h.id) for h in ws.store.headings()]
     step = max(1, len(files) // 40)
     failures: list[tuple[str, Exception | None]] = []
-    for wave_start in range(0, len(files), max(1, concurrency)):
-        wave = files[wave_start:wave_start + max(1, concurrency)]
-        snapshot = list(titles)
-        prepared = []
-        for file in wave:
-            frows = sorted(by_file[file], key=lambda r: r.symbol)
-            chunks = [{"symbol": r.symbol, "source": (r.source or "")[:SOURCE_CAP]} for r in frows]
-            edges = _file_edges(frows, graph)
-            why = commit_rationales(root_dir, [file], rescale=char_budget) if root_dir else []
-            prepared.append((file, frows, chunks, edges, why))
+    rechecked: list[str] = []          # one entry per call made again for an answer's style faults
 
-        def call(item):
-            file, _rows, chunks, edges, why = item
-            last = None
-            for _ in (1, 2):
-                try:
-                    return propose_file(file, chunks, edges, snapshot, repo_name=repo_name, config=config,
-                                        why=why, brief=brief, doc_language=doc_language)
-                except Exception as exc:  # noqa: BLE001 (per-file tolerance)
-                    last = exc
-            failures.append((file, last))
-            return []
+    def prepare(file):
+        frows = sorted(by_file[file], key=lambda r: r.symbol)
+        chunks = [{"symbol": r.symbol, "source": (r.source or "")[:SOURCE_CAP]} for r in frows]
+        why = commit_rationales(root_dir, [file], rescale=char_budget) if root_dir else []
+        return file, frows, chunks, _file_edges(frows, graph), why
 
-        if concurrency > 1 and len(prepared) > 1:
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="codoc-bootstrap") as ex:
-                results = list(ex.map(call, prepared))
-        else:
-            results = [call(item) for item in prepared]
-        for i, ((file, frows, _c, _e, _w), ops) in enumerate(zip(prepared, results)):
-            idx = wave_start + i + 1
-            if idx == 1 or idx == len(files) or idx % step == 0:
-                say(f"  · [{idx}/{len(files)}] {file}")
+    def call(item):
+        file, _rows, chunks, edges, why = item
+        snapshot = list(titles)  # taken when the call starts, so a queued call sees what landed meanwhile
+        last = None
+        for _ in (1, 2):
+            try:
+                # A reason may come only from the code's comments, the brief and the commits.
+                evidence = "\n".join([*(comments(c["source"]) for c in chunks), json.dumps(brief, ensure_ascii=False),
+                                       json.dumps(why, ensure_ascii=False)])
+                ops, again = checked(propose_file, file, chunks, edges, snapshot, repo_name=repo_name, config=config,
+                                     why=why, brief=brief, doc_language=doc_language, evidence=evidence)
+                rechecked.extend([file] * again)
+                return ops
+            except Exception as exc:  # noqa: BLE001 (per-file tolerance)
+                last = exc
+        failures.append((file, last))
+        return []
+
+    # Calls run `concurrency` at a time but land in file order, so the tree does not depend on timing;
+    # a file is queued once within `ahead` of the next to land.
+    workers = max(1, concurrency)
+    ahead = 2 * workers
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="codoc-bootstrap") as ex:
+        sent: dict[int, tuple] = {}
+        for i, file in enumerate(files):
+            for j in range(len(sent) + i, min(len(files), i + ahead)):
+                item = prepare(files[j])
+                sent[j] = (item, ex.submit(call, item))
+            item, fut = sent.pop(i)
+            ops = fut.result()
+            if i == 0 or i + 1 == len(files) or (i + 1) % step == 0:
+                say(f"  · [{i + 1}/{len(files)}] {file}")
             res.calls += 1
-            ops = _ensure_file_coverage(ops, frows, file)
-            titles.extend(_land_file(ws, res, ops, frows, batch))
+            ops = _ensure_file_coverage(ops, item[1], file)
+            titles.extend(_land_file(ws, res, ops, item[1], batch))
+    res.calls += len(rechecked)
     if failures and len(failures) == len(files):
         raise RuntimeError(f"every bootstrap call failed ({len(files)}/{len(files)}); last error: {failures[-1][1]}")
     if failures:
@@ -129,13 +126,16 @@ def bootstrap(ws: Workspace, rows: list, graph: Graph, *, repo_name: str = "code
     top = [h for h in ws.store.headings() if h.level == 1]
     if organize and 1 < len(top) <= ORG_FEATURE_CAP:
         alias = aliases(ws.store)
-        feats = [{"id": alias[h.id], "title": title(ws.store, h.id), "description": description(ws.store, h.id)}
-                 for h in top]
+        # The opening paragraph only: whole descriptions were most of the call's input.
+        feats = [{"id": alias[h.id], "title": title(ws.store, h.id),
+                  "description": description(ws.store, h.id).split("\n\n", 1)[0]} for h in top]
         exported = {b.symbol for b in ws.store.bindings.values() if b.file.endswith("__init__.py")}
         try:
-            ops = propose_org(feats, _feature_coupling(ws.store, graph, alias), repo_name=repo_name, config=config,
-                              brief=brief, flows=flow_lines(graph, exported), doc_language=doc_language)
-            res.calls += 1
+            # A theme's reason may come only from the brief and its features.
+            ops, again = checked(propose_org, feats, _feature_coupling(ws.store, graph, alias), repo_name=repo_name,
+                                 config=config, brief=brief, flows=flow_lines(graph, exported), doc_language=doc_language,
+                                 evidence=json.dumps([brief, feats], ensure_ascii=False))
+            res.calls += 1 + again
             placed = _land_org(ws, res, ops, batch, {a: fid for fid, a in alias.items()})
             res.unplaced = [title(ws.store, h.id) for h in top if h.id not in placed]
             if res.unplaced:
@@ -150,11 +150,8 @@ def bootstrap(ws: Workspace, rows: list, graph: Graph, *, repo_name: str = "code
     return res
 
 
-# ── landing the model's edits ────────────────────────────────────────────────
-
 def _land(ws: Workspace, res: BootstrapResult, compiler: Compiler, raw: dict, batch: str) -> str | None:
-    """Compile one edit and apply it on the trunk. Returns the feature it made
-    or moved, or None when it was refused."""
+    """Compile and apply one edit on the trunk; the feature it made or moved, or None when refused."""
     change = compiler.compile(raw)
     if change.refused is None:
         conflicts = [o.conflict for o in ws.submit(change.bodies, actor=LOOP, batch=batch) if o.conflict]
@@ -166,7 +163,7 @@ def _land(ws: Workspace, res: BootstrapResult, compiler: Compiler, raw: dict, ba
 
 
 def _land_file(ws: Workspace, res: BootstrapResult, ops: list[dict], frows: list, batch: str) -> list[str]:
-    """One file's ``add_node`` edits. Returns the titles added."""
+    """Land one file's ``add_node`` edits; the titles added."""
     hashes = {r.symbol: (r.fingerprint, r.types_hash) for r in frows}
     compiler = Compiler(ws.store, hashes=hashes, bindable=set(hashes))
     return [o["title"].strip() for o in ops
@@ -174,15 +171,9 @@ def _land_file(ws: Workspace, res: BootstrapResult, ops: list[dict], frows: list
 
 
 def _land_org(ws: Workspace, res: BootstrapResult, ops: list[dict], batch: str, ids: dict[str, str]) -> set[str]:
-    """The top level in the order the reply gives it. ``ids`` maps the aliases
-    the reply names features by to their ids. Returns the features it moved.
-
-    - An ``add_node`` puts a theme at the end of the document.
-    - A ``move_node`` puts a feature under its theme or, with no ``parent_id``,
-      at the end. A move to a theme the reply adds later waits for it.
-    - A theme titled like an existing feature is refused (``bootstrap_org.txt``
-      rule 7), and the moves to it with it, so those features stay where they are.
-    """
+    """Land the organizing reply's themes and moves in its order; the features moved. ``ids`` maps
+    aliases to ids. A move to a theme added later waits for it; a theme titled like a feature is
+    refused (``bootstrap_org.txt`` rule 7) with its moves."""
     compiler = Compiler(ws.store)
     placed: set[str] = set()
 
@@ -194,12 +185,18 @@ def _land_org(ws: Workspace, res: BootstrapResult, ops: list[dict], batch: str, 
     themes = {o.get("id") for o in ops if o.get("kind") == "add_node" and o.get("id")}
     added: set[str] = set()
     waiting: dict[str, list[dict]] = {}
-    for o in ops:
+
+    def expanded():
+        for o in ops:
+            yield o
+            if o.get("kind") == "add_node" and o.get("id") and isinstance(o.get("features"), list):
+                yield from ({"kind": "move_node", "feature_id": f, "parent_id": o["id"]} for f in o["features"])
+
+    for o in expanded():
         if o.get("kind") == "add_node":
             if norm_key(o.get("title")) in taken:
                 res.refused.append(("add_node", "a theme titled like a feature"))
                 continue
-            # A theme sits at the top and owns no code.
             if _land(ws, res, compiler, {**o, "parent_id": None, "bindings": []}, batch) and o.get("id"):
                 added.add(o["id"])
                 for m in waiting.pop(o["id"], []):
@@ -212,8 +209,6 @@ def _land_org(ws: Workspace, res: BootstrapResult, ops: list[dict], batch: str, 
             move(o)
     return placed
 
-
-# ── context helpers ──────────────────────────────────────────────────────────
 
 def _file_edges(frows: list, graph: Graph) -> list[dict]:
     out = []
@@ -235,15 +230,9 @@ def _file_edges(frows: list, graph: Graph) -> list[dict]:
 
 
 def _ensure_file_coverage(ops: list[dict], frows: list, file: str) -> list[dict]:
-    """Every chunk of the file bound by exactly one node.
-
-    - A binding outside the file is dropped. A chunk two nodes bind goes to
-      the deeper one, the more specific description of it.
-    - What no node bound goes to the node with the most bindings, or to a new
-      node named after the file.
-    - ``__module__`` goes to the first top-level node.
-    - A node left owning nothing, with no children, is dropped: it described
-      code another node holds, or only imports (``bootstrap_file.txt`` rule 3)."""
+    """Every chunk of the file bound by exactly one node: a shared chunk goes to the deeper node,
+    an unbound one to the node with most bindings (or a new one), ``__module__`` to the first root.
+    A childless node left owning nothing is dropped (``bootstrap_file.txt`` rule 3)."""
     keys = {r.symbol for r in frows}
     parent = {o.get("id"): o.get("parent_id") for o in ops if o.get("id")}
 
@@ -294,9 +283,7 @@ def _feature_coupling(store, graph: Graph, alias: dict[str, str]) -> list[str]:
 
 
 def _project_prose(root_dir: str | None, rows: list) -> tuple[str, list[dict]]:
-    """The README and package metadata, and each file's opening: what precedes
-    its first definition (the module docstring, leading comments, imports).
-    The index knows where each definition starts, in every language it parses."""
+    """The README and package metadata, and each file's opening up to its first definition."""
     readme = ""
     try:
         names = {n.casefold(): n for n in os.listdir(root_dir)} if root_dir else {}

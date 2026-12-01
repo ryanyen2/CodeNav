@@ -6,17 +6,9 @@
     [label](codoc:file.py::Symbol)   → cite{symbol}, the binding key
     \\X  for X in ESCAPABLE           → the literal character
 
-Nesting is link ⊃ bold ⊃ code: a label may hold bold and code, bold may hold
-code, code holds nothing. Inside code the only escapes are ``\\``` and ``\\\\``,
-so ``list[int]`` and ``**kwargs`` read as typed.
-
-The store allows any overlap of marks; Markdown does not. ``render`` cuts a
-bold at every link edge and a code at every link and bold edge, and the pieces
-parse back as adjacent same-kind spans, which ``Text.set_mark`` merges.
-``parse(render(text, spans))`` therefore reproduces ``(text, spans)`` up to
-that merge, for every state the store can hold (fuzzed in the tests).
-
-Offsets are Unicode scalar offsets into the plain text, half-open ``[start, end)``.
+Nesting is link ⊃ bold ⊃ code. ``render`` cuts overlapping marks at the outer ones'
+edges, and the pieces parse back as adjacent spans that ``Text.set_mark`` merges, so
+``parse(render(text, spans))`` round-trips every store state. Offsets are half-open.
 """
 from __future__ import annotations
 
@@ -25,11 +17,9 @@ from dataclasses import dataclass
 
 from codoc.calculus.text import BOLD, CITE, CODE, LINK
 
-# Inline markup, plus the characters that open a block when a line starts with
-# them (``# ``, ``- ``, ``+ ``, ``1. ``, ``|``). ``render`` escapes those at the
-# start of the text, so a paragraph never reads as a heading, an item or a row.
+# Inline markup plus what opens a block at a line start (``#``, ``-``, ``+``, ``1.``, ``|``).
 ESCAPABLE = frozenset("*[]\\#`-+.|")
-_CODE_ESCAPABLE = frozenset("`\\")
+_CODE_ESCAPABLE = frozenset("`\\")   # all that escapes inside code, so ``list[int]`` reads as typed
 _TARGET = re.compile(r"\((codoc:[^)\s]+|https?://[^)\s]+)\)")
 
 
@@ -50,9 +40,7 @@ def parse(md: str) -> tuple[str, list[Span]]:
 
 
 def _scan(md: str, i: int, stop: str | None, out: list[str], spans: list[Span], *, links: bool, bold: bool) -> int:
-    """Scan from ``i`` until ``stop`` (``]`` or ``**``) or the end. Appends
-    characters to ``out`` and spans to ``spans``. Returns the index of the stop
-    marker, or -1 when a stop was wanted and the text ended first."""
+    """Scan until ``stop`` (``]`` or ``**``); return its index, or -1 if never found."""
     n = len(md)
     while i < n:
         c = md[i]
@@ -83,8 +71,7 @@ def _length(out: list[str]) -> int:
 
 
 def _code_end(md: str, i: int) -> int:
-    """Index of the backtick closing a code span whose content starts at
-    ``i``, or -1 (no closing backtick on this line, or an empty span)."""
+    """The closing backtick on this line, or -1 (none, or an empty span)."""
     j = i
     while j < len(md) and md[j] != "\n":
         if md[j] == "\\" and j + 1 < len(md) and md[j + 1] in _CODE_ESCAPABLE:
@@ -101,8 +88,7 @@ def _unescape_code(raw: str) -> str:
 
 
 def _link(md: str, i: int, out: list[str], spans: list[Span]) -> int:
-    """``[label](target)`` at ``i``: append it and return the index after it,
-    or -1 when this bracket does not open a link."""
+    """``[label](target)`` at ``i``: the index after it, or -1."""
     label: list[str] = []
     inner: list[Span] = []
     close = _scan(md, i + 1, "]", label, inner, links=False, bold=True)
@@ -119,8 +105,7 @@ def _link(md: str, i: int, out: list[str], spans: list[Span]) -> int:
 
 
 def _bold(md: str, i: int, out: list[str], spans: list[Span]) -> int:
-    """``**text**`` at ``i``: append it and return the index after it, or -1
-    when it is not closed on this line or holds nothing."""
+    """``**text**`` at ``i``: the index after it, or -1."""
     text: list[str] = []
     inner: list[Span] = []
     close = _scan(md, i + 2, "**", text, inner, links=False, bold=False)
@@ -135,8 +120,7 @@ def _bold(md: str, i: int, out: list[str], spans: list[Span]) -> int:
 
 
 def render(text: str, spans: list[Span]) -> str:
-    """Markdown for ``text`` with ``spans``. Characters that would read as
-    markup are escaped."""
+    """Markdown for ``text`` with ``spans``, escaping what would read as markup."""
     links = sorted((s for s in spans if s.kind in (LINK, CITE) and s.end > s.start), key=lambda s: s.start)
     bolds = _cut(spans, BOLD, [p for l in links for p in (l.start, l.end)])
     codes = _cut(spans, CODE, [p for s in links + bolds for p in (s.start, s.end)])
@@ -160,7 +144,7 @@ def render(text: str, spans: list[Span]) -> str:
 
 
 def _cut(spans: list[Span], kind: str, edges: list[int]) -> list[Span]:
-    """The spans of ``kind``, each cut at every edge that falls inside it."""
+    """The spans of ``kind``, cut at every edge inside them."""
     out: list[Span] = []
     for s in spans:
         if s.kind != kind or s.end <= s.start:
@@ -207,9 +191,7 @@ def _escaped(text: str, i: int, in_label: bool, in_code: bool, at_bold_edge: boo
 
 
 def _opens_block(text: str, i: int) -> bool:
-    """Would ``text[i]`` make the line read as a heading, a list item or a
-    table row? True for a leading ``#`` or ``|``, a leading ``-``/``+``/``*``
-    before a space, and the dot of a leading ``12. ``."""
+    """Would ``text[i]`` make the line read as a heading, an item or a table row?"""
     c = text[i]
     if i == 0:
         return c in "#|" or (c in "-+*" and text[1:2] == " ")

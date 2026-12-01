@@ -1,17 +1,4 @@
-"""The shipped kinds.
-
-    table        source: pipe-table rows
-    code         source: a snippet; lang
-    diagram      source: mermaid; derived (redrawn from the code graph when true)
-    url, pdf     a reference, fetched or extracted once, then consulted
-    image, screenshot   a file under .codoc/media the agent is told about
-    comment      one message of a thread, anchored by a comment mark
-
-Each is a declaration. ``lift`` reads code (or a local file, or a guarded
-fetch) and returns new content or None; ``lower`` maps a person's edit to a
-directive string or None; ``consult`` is passive. None of them knows about
-ops, actors or plans.
-"""
+"""The shipped kinds (docs/kinds.md, The shipped kinds)."""
 from __future__ import annotations
 
 import re
@@ -26,16 +13,12 @@ from codoc.workspace.layout import CODOC_DIR, MEDIA_DIR
 EXCERPT_MAX = 2000
 RETRY_COOLDOWN_S = 300
 
-# ── table, code: authored source. Both are part of the feature's description,
-#    so the agent reads them there and neither needs a `consult`.
-
+# Part of the feature's description, so neither needs a `consult`.
 TABLE = Kind(name="table", layout=Layout(("source",)))
 
 CODE = Kind(name="code", layout=Layout(("source",)), schema={"lang": {"type": "string"}})
 
-# ── diagram: mermaid. Authored by default. `derived` marks a flowchart of the
-#    feature's bound code: the loop redraws it, and an edit to it is a dependency request.
-
+# A `derived` diagram is redrawn from the bound code, and an edit to it is a dependency request.
 _EDGE = re.compile(r"^\s*([\w.:]+)\s*-->\s*(?:\|[^|]*\|\s*)?([\w.:]+)\s*$")
 
 
@@ -86,8 +69,6 @@ def diagram_lift(ctx: LiftContext) -> dict | None:
 
 
 def diagram_lower(old: dict, new: dict, ctx: LowerContext) -> str | None:
-    """An edit to a derived diagram is a dependency request. An authored
-    diagram is explanation; the agent reads it through ``consult``."""
     if not new.get("derived") or not ctx.bindings:
         return None
     a, b = edges_of(old.get("source", "")), edges_of(new.get("source", ""))
@@ -106,8 +87,6 @@ DIAGRAM = Kind(
     name="diagram", layout=Layout(("source",)), schema={"derived": {"type": "boolean"}},
     lift=diagram_lift, lower=diagram_lower,
 )
-
-# ── url / pdf: a reference fetched or extracted once, then consulted ────────
 
 def _truncate(text: str) -> str:
     text = text.strip()
@@ -159,8 +138,7 @@ URL = Kind(
 
 
 def media_path(codoc_dir: str, ref: str) -> Path | None:
-    """A ``.codoc/media/…`` reference as an absolute path, or None when it
-    escapes the media directory or does not exist."""
+    """A ``.codoc/media/…`` reference as a path, or None when it escapes the media directory or is missing."""
     root = Path(codoc_dir).parent.resolve()
     media = (root / CODOC_DIR / MEDIA_DIR).resolve()
     p = (root / ref).resolve()
@@ -199,8 +177,6 @@ PDF = Kind(
                        if c.get("excerpt") else f"Consult this reference document: {one_line(c.get('ref') or '')}"),
 )
 
-# ── image / screenshot: pixels the agent is told about ──────────────────────
-
 IMAGE = Kind(
     name="image", layout=Layout(("alt", "caption")),
     schema={"asset": {"type": "string", "required": True}, "source": {"type": "string", "enum": ["screenshot", "upload", "agent"]}},
@@ -215,31 +191,18 @@ SCREENSHOT = Kind(
                                + (f" ({c['caption']})" if c.get("caption") else "")),
 )
 
-# ── comment: one message of a thread, anchored by a comment mark ────────────
-
 def _comment_line(c: dict) -> str:
-    """A comment as one directive line. Its words are a client's, so they are
-    ``one_line``'d, the body as well as ``anchor_text``: collapsed rather than
-    kept on lines of their own under a prefix, because the ``Comment on`` line
-    is what voices them as a comment, and a model that meets a line of their
-    words on its own may read it as the directive's (a ``Consult:`` or an
-    ``Author asked:``) whatever marks it. A comment is a sentence or two, so
-    its line breaks cost little. A contributor's (``contributor``, set by
-    ``realize._kind_lines`` from the role table) is voiced as theirs, which
-    realize.txt reads as a suggestion, never as the person's note."""
+    """A comment as one directive line: a client's words on a line of their own could read as a
+    ``Consult:`` or ``Author asked:``. A ``contributor``'s is voiced as theirs, a suggestion."""
     said = f"on \"{one_line(c.get('anchor_text') or '')}\": {one_line((c.get('body') or '').strip())}"
     by = c.get("contributor")
     return f"Contributor {one_line(str(by))} commented {said}" if by else f"Comment {said}"
 
 
 def comment_lower(old: dict, new: dict, ctx: LowerContext) -> str | None:
-    """An open thread is a request. ``scope=code`` asks for the implementation
-    only; ``both`` also asks for the description to follow, which the agent
-    does through the tree, not by editing prose behind the person's back.
-    ``status``, ``scope`` and ``anchor_text`` are the thread's (its first
-    message's, ``realize._kind_lines``), so a reply cannot ask for more than
-    the margin shows."""
-    if new.get("status") == "resolved":
+    """An open thread is a request; ``both`` also asks for the description to follow. A ``note`` (the
+    loop's aside) asks for nothing."""
+    if new.get("status") == "resolved" or new.get("scope") == "note":
         return None
     if not (new.get("body") or "").strip():
         return None
@@ -252,7 +215,7 @@ def comment_lower(old: dict, new: dict, ctx: LowerContext) -> str | None:
 COMMENT = Kind(
     name="comment", layout=Layout(("body",), flow=False, export=False),   # hangs off words, not between them
     schema={"thread": {"type": "string", "required": True}, "anchor": {"type": "string", "required": True},
-            "anchor_text": {"type": "string"}, "scope": {"type": "string", "enum": ["code", "both"]},
+            "anchor_text": {"type": "string"}, "scope": {"type": "string", "enum": ["code", "both", "note"]},
             "status": {"type": "string", "enum": ["open", "resolved"]}},
     lower=comment_lower,
 )

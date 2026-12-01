@@ -1,16 +1,6 @@
-"""Where kind-block content becomes ops (docs/model.md, Content as ops).
-
-An agent (through ``codoc_write_block``), the loop's lift pass and the editor's
-kind NodeViews all hand in *content*; this module turns it into ``block.set``
-for non-Text fields and ``ingest`` for Text fields, with the caller's actor and
-plan. No other module emits ops against a kind block, so every word in one is
-attributed by ``ingest``.
-
-``plan_write`` is pure (content → what to submit); ``write_block`` runs it
-against a workspace. A second process (the MCP server) runs ``plan_write``
-against a read-only replay and submits through the inbox. A new kind block is
-``ingest.block_bodies``: its add and its text in one batch.
-"""
+"""Where kind-block content becomes ops (docs/model.md, Content as ops): ``block.set`` for JSON
+fields, ``ingest`` for Text fields. No other module emits ops against a kind block. A new kind
+block goes through ``ingest.block_bodies``. ``plan_write`` is pure; ``write_block`` runs it."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -31,16 +21,14 @@ class WritePlan:
 
 
 def plan_write(block: Block | None, content: dict) -> WritePlan:
-    """What bringing ``block`` to ``content`` takes; fields not named are left
-    alone. Text fields arrive as Markdown."""
+    """What bringing ``block`` to ``content`` takes; fields not named are left alone."""
     if block is None:
         return WritePlan(refused="no_block")
     if not block.live:
         return WritePlan(refused="dead_block")
     kind = get(block.kind)
     if kind is None:
-        # No code for this kind here: the block's layout says which fields are
-        # Text, and those may be written; the others have no schema to check.
+        # No code for this kind here: only the Text fields its recorded layout names can be written.
         other = sorted(k for k in content if k not in block.layout.text)
         if other:
             return WritePlan(refused=f"no schema for {block.kind!r} here; only its Text fields can be written, "
@@ -65,23 +53,17 @@ class Written:
     ops: list[Op] = field(default_factory=list)
     refused: list[tuple[str, str]] = field(default_factory=list)   # (field, reason)
 
-    @property
-    def ok(self) -> bool:
-        return not self.refused and all(o.conflict is None for o in self.ops)
 
-
-def write_block(ws: Workspace, bid: str, content: dict, *, actor: str, plan: str | None = None,
-                caused_by: str | None = None, batch: str | None = None, derived: bool = False) -> Written:
+def write_block(ws: Workspace, bid: str, content: dict, *, actor: str, derived: bool = False) -> Written:
     out = Written(bid)
     p = plan_write(ws.store.blocks.get(bid), content)
     if p.refused:
         out.refused.append(("", p.refused))
         return out
     if p.sets:
-        out.ops.extend(ws.submit(p.sets, actor=actor, plan=plan, caused_by=caused_by, batch=batch))
+        out.ops.extend(ws.submit(p.sets, actor=actor))
     for f, base, new_md in p.ingests:
-        res, ops = ws.ingest(bid, f, base_text=base, new_md=new_md, actor=actor, plan=plan, caused_by=caused_by,
-                             batch=batch, derived=derived)
+        res, ops = ws.ingest(bid, f, base_text=base, new_md=new_md, actor=actor, derived=derived)
         if res.refused:
             out.refused.append((f, res.refused))
         out.ops.extend(ops)

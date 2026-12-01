@@ -542,10 +542,8 @@ def test_a_fold_keeps_a_plan_answered_after_the_cut():
 
 
 def test_a_plans_own_restore_after_a_reopen_replays_the_same_after_a_fold():
-    """Accepted, then the person's undo reopens it and the plan gives back a
-    word it took back, then it is accepted again. The fold keeps the plan's
-    ops, and whether the restore takes back the plan's own delete is asked of
-    the plan's op list, which a fold keeps, not of an op it archived."""
+    """Accept, reopen, the plan restores a word it took back, accept again: the restore's
+    check reads the plan's op list, which a fold keeps."""
     m, s, ag = Mint(), Store(), Mint("a", "agent:x")
     heading(m, s, "h1", "Top")
     x = paragraph(m, s, "p1", "x", after="h1")
@@ -600,10 +598,8 @@ def test_a_word_typed_inside_a_proposed_strike_is_not_drawn_struck(tmp_path):
 
 
 def test_a_plan_whose_target_died_is_offered_while_its_words_are_on_the_page(tmp_path):
-    """The plan targets h2 and wrote into h1's paragraph. With h2 deleted its
-    words are still drawn in h1, so it is still offered and h1 still waits on
-    it. Once the plan takes its words back nothing of it is on the page: it is
-    not offered and h1 is not waiting on anything."""
+    """A plan targeting deleted h2 that wrote into h1 is offered until its words there
+    are gone."""
     from codoc.calculus.derive import offered_plans, plan_claims
     ws = Workspace(tmp_path / ".codoc")
     seed(ws, actor="loop")

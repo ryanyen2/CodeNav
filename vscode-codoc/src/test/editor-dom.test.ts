@@ -1,21 +1,14 @@
 // @vitest-environment jsdom
 /**
- * Round trips: the real editor's ops, replayed by the real applier.
- *
- * These are the TypeScript half of `tests/loops/test_roundtrip.py`, which runs
- * this file by its path, selects a phase by the `R1.` / `R2.` prefix, and
- * names a working directory in `CODOC_ROUNDTRIP`. The Python half writes the
- * projections, replays through the daemon what these write out, and compares
- * the store's page with the editor's. It is the one check that the page and
- * the store agree about the same edits. Run on their own, vitest skips them.
- *
- * The file's name and place are fixed by that script.
+ * Round trips: the real editor's ops, replayed by the real applier. The TypeScript half of
+ * `tests/loops/test_roundtrip.py`, which runs this file by its path (keep its name and place), picks a
+ * phase by the `R1.`/`R2.` prefix and a directory by `CODOC_ROUNDTRIP`. On their own, vitest skips them.
  */
 import * as fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { kindOf, type Projection, type Submission } from '../web/calc/projection';
-import { deleteFeature, moveBlock } from '../web/editor/commands';
+import { deleteFeature, dropBlock, moveBlock } from '../web/editor/commands';
 import { newThreadOps } from '../web/editor/comments';
 import { key, mountProj, paste, pasteText, perform, posIn, select, shadowFaults, typeRule, typeText, type Mounted } from './web/editor/harness';
 
@@ -28,16 +21,14 @@ function rng(seed: number): () => number {
     return () => { x = (x * 1103515245 + 12345) & 0x7fffffff; return x / 0x7fffffff; };
 }
 
-/** Deterministic `Math.random` for a seed, so the block and batch ids a replay
- *  mints are the ones the recording minted. Returns the undo. */
+/** Seeded `Math.random`, so a replay mints the recording's ids. Returns the undo. */
 function seedRandom(seed: number): () => void {
     const orig = Math.random;
     Math.random = rng(seed * 7919 + 1);
     return () => { Math.random = orig; };
 }
 
-/** The page as the store would describe it: id, kind, level and text per block.
- *  A card's text is what its first text area holds. */
+/** The page as the store would describe it; a card's text is its first text area's. */
 const pageOf = (m: Mounted): Array<[string, string, number, string]> => {
     const out: Array<[string, string, number, string]> = [];
     m.view.state.doc.forEach(n => {
@@ -49,13 +40,11 @@ const pageOf = (m: Mounted): Array<[string, string, number, string]> => {
     return out;
 };
 
-/** A `widget`, a kind no checkout registers, whose one Text field is named
- *  `text` so the store's page reads it the way it reads a paragraph. */
+/** An unregistered `widget` kind whose one Text field is `text`, so the store reads it like a paragraph. */
 const widget = (step: number) =>
     `\`\`\`codoc:widget\n{"$layout": {"export": true, "flow": true, "text": ["text"]}, "n": ${step}, "text": "w${step}"}\n\`\`\``;
 
-/** Replace every match of `q` with `r` through the Find widget's own DOM: one
- *  transaction over many blocks. */
+/** Replace all `q` with `r` through the Find widget's DOM: one transaction over many blocks. */
 function replaceAll(m: Mounted, q: string, r: string): void {
     m.handle.find(true);
     const inputs = m.container.querySelectorAll('.codoc-find .codoc-find-input') as NodeListOf<HTMLInputElement>;
@@ -143,7 +132,17 @@ function gesture(m: Mounted, r: () => number, step: number, seed: number): strin
     if (g === 4) { select(m.view, r() < 0.5 ? from : to, to); key(m.view, 'Enter', 13); return `enter ${from}-${to}`; }
     if (g === 5) { select(m.view, from, r() < 0.5 ? from : to); paste(m, [`P${step}`, `Q${step}`]); return `paste ${from}-${to}`; }
     if (g === 6 && heads.length > 1) { const h = heads[Math.floor(r() * heads.length)]; perform(m, (s, env) => deleteFeature(s, env, h.bid)); return `deleteFeature ${h.bid}`; }
-    if (g === 7 && heads.length > 1) { const h = heads[Math.floor(r() * heads.length)]; const after = r() < 0.3 ? 'START' : blocks[Math.floor(r() * blocks.length)].bid; perform(m, s => moveBlock(s, h.bid, after)); return `move ${h.bid} after ${after}`; }
+    if (g === 7 && heads.length > 1) {
+        const h = heads[Math.floor(r() * heads.length)];
+        if (r() < 0.5) {
+            const on = blocks[Math.floor(r() * blocks.length)].bid, below = r() < 0.5;
+            perform(m, (s, env) => dropBlock(s, h.bid, on, below, env));
+            return `drop ${h.bid} on ${below ? 'the lower' : 'the upper'} half of ${on}`;
+        }
+        const after = r() < 0.3 ? 'START' : blocks[Math.floor(r() * blocks.length)].bid;
+        perform(m, s => moveBlock(s, h.bid, after));
+        return `move ${h.bid} after ${after}`;
+    }
     if (g === 8 && heads.length) { const h = heads[Math.floor(r() * heads.length)]; select(m.view, h.start); key(m.view, 'Tab', 9, { shiftKey: r() < 0.5 }); return `relevel ${h.bid}`; }
     if (g === 9) { if (!paras.length) return 'noop'; const pp = paras[Math.floor(r() * paras.length)]; select(m.view, pp.start); typeText(m.view, '##'); const at = posIn(m.view, pp.bid, 2); m.view.someProp('handleTextInput', f => f(m.view, at, at, ' ', () => m.view.state.tr)); return `## ${pp.bid}`; }
     if (g === 10) {
@@ -199,14 +198,9 @@ describe.runIf(TRIP && PHASE === 'R1')('R1. one actor, every gesture', () => {
     });
 });
 
-// Two actors and a plan arriving mid-edit, which one actor cannot show: with
-// one actor the shadow and the store never disagree about anything the
-// projection carries. Phase R2A records the gestures and their submissions.
-// The Python half drains them into a store another person and an agent have
-// already moved, and publishes. Phase R2B replays the same gestures (seeded
-// `Math.random`, so the ids match), adopts the other person's projection while
-// every block it touched is still held, acks with the daemon's real acks, then
-// adopts the final projection. The page must then be the store's page.
+// R2A records gestures; the Python half drains them into a store another person and an agent moved.
+// R2B replays them, adopts that projection while every touched block is held, acks with the daemon's
+// real acks, adopts the final projection, and must then show the store's page.
 describe.runIf(TRIP && (PHASE === 'R2A' || PHASE === 'R2B'))('R2. two actors and a plan', () => {
     const SEEDS = 16, STEPS = 12;
     it(`${SEEDS} seeds × ${STEPS} gestures under another actor's edits and an agent's plan`, () => {

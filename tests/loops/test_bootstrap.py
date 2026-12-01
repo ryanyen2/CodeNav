@@ -30,8 +30,7 @@ def test_bootstrap_builds_a_tree_with_coverage_and_themes(tmp_path):
 
 
 def test_the_module_chunk_joins_the_files_first_feature(tmp_path):
-    """A node the model made for ``__module__`` alone is dropped and the chunk
-    goes to the first top-level node; a parent that owns only it is kept."""
+    """A node for ``__module__`` alone is dropped; a parent owning only it is kept."""
     f = "eval.py"
     rows = [row(f, f"{f}::__module__"), row(f, f"{f}::run"), row(f, f"{f}::score")]
     ops = [{"id": "n1", "kind": "add_node", "title": "Running", "bindings": [f"{f}::run"]},
@@ -48,8 +47,7 @@ def test_the_module_chunk_joins_the_files_first_feature(tmp_path):
 
 
 def test_the_top_level_follows_the_order_of_the_reply(tmp_path):
-    """A standalone feature is placed by a move with no parent; a move that
-    names a theme added later waits for it."""
+    """A move with no parent places a feature; a move to a theme added later waits for it."""
     ws = Workspace(tmp_path / ".codoc")
 
     def org(features, edges, **kw):
@@ -66,8 +64,7 @@ def test_the_top_level_follows_the_order_of_the_reply(tmp_path):
 
 
 def test_a_theme_titled_like_a_feature_is_dropped_with_its_moves(tmp_path):
-    """Titles compare as ``norm_key`` does: an IME's full-width letters and a
-    doubled space are the same title."""
+    """Titles compare by ``norm_key``: full-width letters and a doubled space are the same title."""
     ws = Workspace(tmp_path / ".codoc")
 
     def org(features, edges, **kw):
@@ -121,3 +118,55 @@ def test_the_readme_is_found_in_any_case_and_leaves_room_for_the_package_metadat
     (tmp_path / "package.json").write_text('{"name": "ky"}')
     readme, _ = _project_prose(str(tmp_path), [])
     assert "--- readme.md ---" in readme and '{"name": "ky"}' in readme
+
+
+def test_the_file_prompts_cache_prefix_holds_no_growing_title_list():
+    from codoc.llm.prompt import load_prompt, split_prompt
+    prefix, tail = split_prompt(load_prompt("bootstrap_file"))
+    assert not any("{existing_titles}" in p for p in prefix)
+    assert "{existing_titles}" in tail and "{brief}" in "".join(prefix)
+
+
+def test_the_file_calls_overlap_and_land_in_file_order(tmp_path):
+    import threading
+    import time
+    ws = Workspace(tmp_path / ".codoc")
+    rows = [row(f"m{i}.py", f"m{i}.py::f") for i in range(8)]
+    lock, live, peak = threading.Lock(), [0], [0]
+
+    def slow_file(file, chunks, edges, titles, **kw):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(0.4 if file == "m0.py" else 0.05)
+        with lock:
+            live[0] -= 1
+        # Cited, so the style check asks nothing more.
+        return [{"id": "n1", "kind": "add_node", "title": f"Feature {file}",
+                 "description": f"[Does it](codoc:{chunks[0]['symbol']}).", "bindings": [chunks[0]["symbol"]]}]
+    start = time.monotonic()
+    bootstrap(ws, rows, Graph(), propose_file=slow_file, propose_org=fake_org,
+              propose_the_brief=lambda *a, **k: {}, concurrency=4, organize=False)
+    assert peak[0] >= 4
+    assert time.monotonic() - start < 0.4 + 0.05 * 8      # not one call after another
+    assert [title(ws.store, h.id) for h in ws.store.headings()] == [f"Feature m{i}.py" for i in range(8)]
+
+
+def test_a_theme_lists_its_features_and_sees_only_their_opening_paragraphs(tmp_path):
+    ws = Workspace(tmp_path / ".codoc")
+    seen: dict[str, str] = {}
+
+    def org(features, edges, **kw):
+        seen.update({f["title"]: f["description"] for f in features})
+        ids = {f["title"]: f["id"] for f in features}
+        return [{"kind": "move_node", "feature_id": ids["Store"]},
+                {"id": "t1", "kind": "add_node", "title": "Networking", "description": "On the wire.",
+                 "features": [ids["HTTP client"], "f99"]}]
+
+    res = bootstrap(ws, ROWS, Graph(), propose_file=fake_file, propose_org=org,
+                    propose_the_brief=lambda *a, **k: {}, concurrency=1)
+    assert seen["HTTP client"] == "Sends requests."
+    roots = fold_tree(ws.store.headings())
+    assert [title(ws.store, r.id) for r in roots] == ["Store", "Networking"]
+    assert [title(ws.store, c.id) for c in roots[1].children] == ["HTTP client"]
+    assert not res.unplaced and ("move_node", "unknown feature 'f99'") in res.refused
