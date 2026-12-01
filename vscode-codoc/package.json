@@ -2,7 +2,7 @@
   "name": "codoc",
   "displayName": "codoc",
   "description": "The editor for a codoc tree: the intent of a codebase as a document, kept in step with the code.",
-  "version": "0.2.18",
+  "version": "0.3.0",
   "publisher": "codoc",
   "license": "MIT",
   "repository": {
